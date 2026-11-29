@@ -67,6 +67,13 @@
 #   endif
 #endif
 
+#if defined(_MSC_VER)
+#	pragma warning(disable: 4996) // C4996: deprecated or "unsafe" declaration (e.g. fopen, strcpy, std::getenv)
+#	pragma warning(disable: 4819) // C4819: source file contains characters not representable in the current code page (e.g. UTF-8 without BOM on GBK systems)
+#	pragma warning(disable: 4426) // C4426: optimization flags changed after including a header (caused by #pragma optimize inside headers)
+#	pragma warning(disable: 5045) // C5045: compiler will insert Spectre mitigation for memory loads if /Qspectre is enabled (informational, /Wall only)
+#endif
+
 #if defined(_MSC_VER) || (defined(__AVX512F__) && defined(__AVX512BW__))
 #   define HEXMATCH_HAS_AVX512 1
 #else
@@ -217,7 +224,7 @@ static constexpr std::int32_t hexdigit_nibble_parse(char c) noexcept
         return 0;
     }
 
-    std::int32_t v = hexdigit_to_bin(c);
+    std::int32_t v = hexdigit_to_bin(static_cast<unsigned char>(c));
     if (v < 0) {
         return -1;
     }
@@ -327,7 +334,7 @@ static inline bool remove_space(std::string& source)
         return true;
     }
 
-    return std::erase_if(source, [] (char c) { return std::isspace(static_cast<int>(c)); }) < 0;
+    return std::erase_if(source, [] (char c) { return std::isspace(static_cast<int>(c)); }) <= 0;
 }
 
 // Parses a signature string such as "48 ? 8B ?? 05 4? ?F" into a list of

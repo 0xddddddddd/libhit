@@ -68,6 +68,7 @@
 #endif
 
 #if defined(_MSC_VER)
+#	pragma warning(push)
 #	pragma warning(disable: 4996) // C4996: deprecated or "unsafe" declaration (e.g. fopen, strcpy, std::getenv)
 #	pragma warning(disable: 4819) // C4819: source file contains characters not representable in the current code page (e.g. UTF-8 without BOM on GBK systems)
 #	pragma warning(disable: 4426) // C4426: optimization flags changed after including a header (caused by #pragma optimize inside headers)
@@ -1166,6 +1167,10 @@ static bool search_pattern_avx512(T start,                               // Star
 #   if defined(DEBUG) || defined(_DEBUG)
 #       pragma optimize("gt", off)
 #   endif
+#endif
+
+#if defined(_MSC_VER)
+#	pragma warning(pop)
 #endif
 
 #endif // __HEX_MATCH_H__

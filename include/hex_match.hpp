@@ -360,7 +360,7 @@ static bool hexdigit_to_xdigit(const std::string_view& data,
         // Split on spaces (empty tokens from consecutive spaces are skipped)
         // and convert each token to a packed (value, mask) word.
         // The tokens are views into `masks`, which outlives the loop.
-        for (const std::string_view& token : masks | std::views::split(0x20)
+        for (const std::string_view& token : masks | std::views::split(static_cast<char>(0x20))
              | std::views::transform([] (auto&& r) { return std::string_view(r.begin(), r.end()); })
              | std::views::filter([] (const std::string_view& s) { return !s.empty(); }))
         {
@@ -843,7 +843,6 @@ SIMD_DIAG_POP
             static inline std::uint8_t* match(std::uint8_t* pos,     // Start address of the current block
                                               std::uint8_t* end,     // Last valid match start (inclusive), i.e. range_end - pattern_size
                                               std::size_t offset,
-                                              std::size_t remain,    // Bytes from `pos` to the end of the scan range
                                               const typename matcher_t::context& ctx
             )
             {
@@ -975,10 +974,12 @@ SIMD_DIAG_POP
                 std::uint8_t* hit = static_cast<std::uint8_t*>(std::memchr(cursor + consumed,
                                                                            anchor_v_prev,
                                                                            remaining - consumed));
+                if(!hit)
+                    break;
 
                 std::size_t remain = static_cast<std::size_t>(end - hit);
 
-                if (!hit || hit + anchor_offset > end || remain < keyword.size())
+                if (hit + anchor_offset > end || remain < keyword.size())
                     break;
 
                 if (hit[anchor_offset] == anchor_v_next)
@@ -986,7 +987,6 @@ SIMD_DIAG_POP
                     pos = details::anchor<details::scalar>::impl::match(hit,
                                                                         end,
                                                                         anchor_prev_off,
-                                                                        remain,
                                                                         ctx
                     );
 
@@ -1036,8 +1036,8 @@ static bool search_pattern_simd(std::uint8_t* start, // Start address of the sca
     } else {
         return details::scanner<T>::search_pattern(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
     }
-
-    return true;
+    // warning C4702
+    // return true;
 }
 
 template <typename K, typename R, typename F>

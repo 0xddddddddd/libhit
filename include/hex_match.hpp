@@ -83,6 +83,14 @@
 #	pragma warning(disable: 5045) // C5045: compiler will insert Spectre mitigation for memory loads if /Qspectre is enabled (informational, /Wall only)
 #endif
 
+#if defined(_MSC_VER)
+#   define HEXMATCH_FORCEINLINE __forceinline
+#elif defined(__GNUC__) || defined(__clang__)
+#   define HEXMATCH_FORCEINLINE inline __attribute__((always_inline))
+#else
+#   define HEXMATCH_FORCEINLINE inline
+#endif
+
 #if defined(_MSC_VER) || (defined(__AVX512F__) && defined(__AVX512BW__))
 #   define HEXMATCH_HAS_AVX512 1
 #else
@@ -159,6 +167,7 @@
 
 #if defined(_MSC_VER)
 #   if defined(DEBUG) || defined(_DEBUG)
+#       pragma runtime_checks("", off)
 #       pragma optimize("gt", on)
 #   endif
 #endif
@@ -1219,7 +1228,8 @@ static bool search_pattern_avx512(T start,                               // Star
 
 #if defined(_MSC_VER)
 #   if defined(DEBUG) || defined(_DEBUG)
-#       pragma optimize("gt", off)
+#       pragma runtime_checks("", off)
+#       pragma optimize("gt", on)
 #   endif
 #endif
 

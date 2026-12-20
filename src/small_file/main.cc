@@ -20,7 +20,7 @@ int main()
     file.read(reinterpret_cast<char*>(contents.data()), file_size);
 
     void* ret = nullptr;
-    search_pattern_sse2(contents.data(),
+    search_pattern(contents.data(),
                         contents.data() + contents.size(),
                         "?? 7F CC ?1 A?",
                         1,

@@ -604,6 +604,8 @@ namespace details
                 return true;
             }
 
+            buffer.assign(keyword.begin(), keyword.end());
+
             return false;
         }
     };

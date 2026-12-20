@@ -25,8 +25,8 @@
     <ClCompile Include="..\test\benchmark.cc" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\build\third-party\benchmark\src\benchmark.vcxproj">
-      <Project>{15797d6a-0f17-3729-b5f4-8860caa0ea2d}</Project>
+    <ProjectReference Include="..\third-party\benchmark\vsprojects\src\benchmark.vcxproj">
+      <Project>{c7bf53f9-b848-3283-8f44-6cd53d6c703d}</Project>
     </ProjectReference>
   </ItemGroup>
   <PropertyGroup Label="Globals">

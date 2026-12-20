@@ -129,6 +129,21 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 | 线程数 | 1、4 |
 | 指标 | Time、CPU、Iterations、bytes_per_second |
 
+### 32 MB 数据集
+
+> 使用 `Release\benchmark.exe`（Win32 Release，Visual Studio `/GL` + `/LTCG` + `/Oi`）测得；32 MiB 数据完全位于本机 36 MiB L3 缓存内。
+
+| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scalar | 1 | 5.49 ms | 5.45 ms | 129 | 5.69 GiB/s |
+| Scalar | 4 | 5.71 ms | 5.92 ms | 124 | 21.89 GiB/s |
+| SSE2 | 1 | 1.38 ms | 1.37 ms | 503 | 22.72 GiB/s |
+| SSE2 | 4 | 1.67 ms | 1.67 ms | 440 | 74.77 GiB/s |
+| SSE4.1 | 1 | 1.37 ms | 1.38 ms | 511 | 22.80 GiB/s |
+| SSE4.1 | 4 | 1.59 ms | 1.61 ms | 428 | 78.49 GiB/s |
+| AVX2 | 1 | 0.976 ms | 0.987 ms | 728 | 32.01 GiB/s |
+| AVX2 | 4 | 1.40 ms | 1.36 ms | 540 | 89.36 GiB/s |
+
 ### 64 MB 数据集
 
 | 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |

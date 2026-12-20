@@ -8,6 +8,11 @@
     <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />
     <Project Path="vsprojects/small_filter/small_filter.vcxproj" Id="d53c79e5-1277-4cf3-a801-2cb242a100dd" />
   </Folder>
-  <Folder Name="/third-party/" />
+  <Folder Name="/third-party/">
+    <Project Path="third-party/benchmark/vsprojects/src/benchmark.vcxproj" Id="c7bf53f9-b848-3283-8f44-6cd53d6c703d">
+      <Platform Project="Win32" />
+    </Project>
+  </Folder>
+  <Project Path="vsprojects/benchmark.vcxproj" Id="89a3a206-7b08-4a63-862f-50c350a89836" />
   <Project Path="vsprojects/random/random.vcxproj" Id="c19a844c-3248-46c4-9684-f689da5614ff" />
 </Solution>

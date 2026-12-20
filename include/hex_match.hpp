@@ -738,7 +738,7 @@ namespace details
             std::size_t offset;
         };
 
-        static context prepare(const std::vector<std::uint16_t>& keyword)
+        static inline context prepare(const std::vector<std::uint16_t>& keyword)
         {
             const std::size_t count = (keyword.size() + block - 1) / block;
 
@@ -825,7 +825,7 @@ namespace details
             std::size_t size;
         };
 
-        static context prepare(const std::vector<std::uint16_t>& keyword)
+        static inline context prepare(const std::vector<std::uint16_t>& keyword)
         {
             context ctx =
             {
@@ -843,7 +843,7 @@ namespace details
             return ctx;
         }
 
-        static bool match(const std::uint8_t* pos, const context& ctx) noexcept
+        static inline bool match(const std::uint8_t* pos, const context& ctx) noexcept
         {
             for (std::size_t i = 0, n = ctx.size; i < n; ++i) {
                 if (static_cast<std::uint8_t>(pos[i] & ctx.masks[i]) != ctx.patterns[i]) {
@@ -934,15 +934,15 @@ namespace details
     struct scanner
     {
         template <typename R, typename F>
-        static bool search_pattern(std::uint8_t* start,                       // Start address of the scan range
-                                   std::uint8_t* end,                         // End address of the scan range (exclusive)
-                                   const std::vector<std::uint16_t>& keyword, // Pre-parsed pattern words, each is (mask << 8 | pattern)
-                                   std::size_t index,                         // One-based index: which match to use when the pattern occurs multiple times
-                                   std::size_t offset,                        // Byte offset from the match start; result is computed at (match + offset)
-                                   std::size_t size,                          // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
-                                   match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
-                                   R& address,                                // Output: the resulting value or address (pointer or integer type)
-                                   F&& filter                                 // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searchin
+        static inline bool search_pattern(std::uint8_t* start,                       // Start address of the scan range
+                                          std::uint8_t* end,                         // End address of the scan range (exclusive)
+                                          const std::vector<std::uint16_t>& keyword, // Pre-parsed pattern words, each is (mask << 8 | pattern)
+                                          std::size_t index,                         // One-based index: which match to use when the pattern occurs multiple times
+                                          std::size_t offset,                        // Byte offset from the match start; result is computed at (match + offset)
+                                          std::size_t size,                          // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
+                                          match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
+                                          R& address,                                // Output: the resulting value or address (pointer or integer type)
+                                          F&& filter                                 // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searchin
         )
         {
             if (start >= end || keyword.empty() ||
@@ -1013,15 +1013,15 @@ namespace details
     struct scanner<details::scalar>
     {
         template <typename R, typename F>
-        static bool search_pattern(std::uint8_t* start,
-                                   std::uint8_t* end,
-                                   const std::vector<std::uint16_t>& keyword,
-                                   std::size_t index,
-                                   std::size_t offset,
-                                   std::size_t size,
-                                   match_type type,
-                                   R& address,
-                                   F&& filter)
+        static inline bool search_pattern(std::uint8_t* start,
+                                          std::uint8_t* end,
+                                          const std::vector<std::uint16_t>& keyword,
+                                          std::size_t index,
+                                          std::size_t offset,
+                                          std::size_t size,
+                                          match_type type,
+                                          R& address,
+                                          F&& filter)
         {
             if (start >= end || keyword.empty() ||
                 keyword.size() > static_cast<std::size_t>(end - start)) {

@@ -34,9 +34,9 @@
 *      This header does not guarantee protection against out-of-bounds memory
 *      accesses. Callers must ensure that the scan range [start, end) lies
 *      within valid, readable memory (and, for SIMD paths, that memory near
-*      `end` remains readable for up to one full SIMD block past `end`, e.g.
-*      16/32/64 bytes for SSE/AVX2/AVX-512, since anchor/tail vector loads
-*      may read beyond `end`).
+*      `end` remains readable for up to 64 bytes past `end` for all SIMD paths
+*      (SSE/AVX2/AVX-512), since the unified 64B anchor loop may read up to 63
+*      bytes beyond `end`).
 */
 
 // Author: 0xddddddddd
@@ -171,6 +171,41 @@
 #       pragma optimize("gt", on)
 #   endif
 #endif
+
+inline constexpr std::array<std::uint8_t, 256> byte_freq_order = {
+    0x00, 0xCC, 0x8B, 0xFF, 0x48, 0x74, 0x65, 0x20, //   0..  7
+    0x0F, 0x89, 0x24, 0x01, 0x85, 0xC0, 0x08, 0x8D, //   8.. 15
+    0x83, 0x45, 0x72, 0x75, 0x44, 0x6F, 0xE8, 0x69, //  16.. 23
+    0x61, 0x10, 0x02, 0x41, 0x73, 0x6E, 0x04, 0x03, //  24.. 31
+    0x4C, 0x6C, 0x33, 0x66, 0x64, 0x50, 0x70, 0x68, //  32.. 39
+    0x0A, 0x49, 0x63, 0x05, 0x4D, 0x30, 0x0C, 0x3B, //  40.. 47
+    0xEB, 0x06, 0x84, 0x55, 0x40, 0x15, 0x57, 0xE9, //  48.. 55
+    0xC1, 0x53, 0x07, 0xF8, 0x0B, 0x6D, 0xF0, 0xEC, //  56.. 63
+    0x54, 0xC3, 0xFE, 0x43, 0x80, 0x0D, 0x18, 0x6A, //  64.. 71
+    0xC9, 0xC7, 0x56, 0x09, 0x78, 0xC8, 0xFC, 0x14, //  72.. 79
+    0xB7, 0x46, 0x79, 0xC2, 0x25, 0xF6, 0xB8, 0xE0, //  80.. 87
+    0xFD, 0x5C, 0xD0, 0x28, 0xC4, 0x1F, 0x38, 0x4B, //  88.. 95
+    0x5D, 0x67, 0x88, 0x52, 0x47, 0x39, 0x60, 0xD8, //  96..103
+    0xD2, 0x77, 0x5F, 0x76, 0x11, 0xC6, 0x1C, 0x2E, // 104..111
+    0x58, 0x2B, 0x5E, 0x62, 0x7D, 0x81, 0x34, 0x51, // 112..119
+    0x4E, 0xF9, 0xF7, 0x42, 0xF2, 0x7C, 0x2D, 0x3C, // 120..127
+    0x0E, 0x90, 0x13, 0x32, 0x31, 0x5B, 0xE4, 0xF4, // 128..135
+    0xFA, 0x16, 0x6B, 0xDB, 0x3A, 0x12, 0xFB, 0xCE, // 136..143
+    0xD1, 0x1B, 0xB0, 0xB9, 0x4F, 0xCF, 0x3D, 0x23, // 144..151
+    0xA0, 0xB6, 0x59, 0x1A, 0xA1, 0x17, 0x8A, 0xBA, // 152..159
+    0xCA, 0x2C, 0xCB, 0x3F, 0x7F, 0x19, 0xDC, 0x8C, // 160..167
+    0xF1, 0x35, 0xA8, 0xD4, 0x21, 0x36, 0x1E, 0x82, // 168..175
+    0x37, 0xBC, 0xD3, 0x98, 0xD6, 0x87, 0x3E, 0x9C, // 176..183
+    0xD9, 0x86, 0x1D, 0x94, 0xF3, 0xD7, 0xE1, 0x7E, // 184..191
+    0xBE, 0x95, 0x2F, 0x29, 0xCD, 0x5A, 0xB5, 0xEA, // 192..199
+    0x4A, 0xBB, 0xE2, 0xBD, 0xAC, 0xB4, 0x22, 0x7A, // 200..207
+    0xA4, 0xBF, 0xC5, 0xDA, 0x71, 0x26, 0x7B, 0x2A, // 208..215
+    0xE7, 0xE3, 0xF5, 0xEE, 0x27, 0xED, 0xE5, 0xA5, // 216..223
+    0xDF, 0xEF, 0x9D, 0xDE, 0xB1, 0x99, 0xA3, 0x8E, // 224..231
+    0xAB, 0xE6, 0x96, 0xD5, 0xDD, 0x8F, 0xB2, 0xAF, // 232..239
+    0x92, 0xA9, 0x9E, 0x93, 0xAA, 0x97, 0xB3, 0xA2, // 240..247
+    0xAE, 0x9A, 0x91, 0x9F, 0xA7, 0xA6, 0xAD, 0x9B  // 248..255
+};
 
 enum match_type
 {
@@ -535,6 +570,90 @@ namespace details
     constexpr inline T block_length(T x) noexcept { return (x + (sizeof(T) - 1)) & ~(sizeof(T) - 1); }
     constexpr inline std::uint16_t is_anchor(std::uint16_t w) noexcept { return HIBYTE(w) == 0xFF; }
 
+    inline constexpr auto byte_weight = [] () consteval {
+        std::array<std::uint8_t, 256> w{};
+        for (std::size_t i = 0; i < 256; ++i) {
+            w[byte_freq_order[i]] = static_cast<std::uint8_t>(255 - i);
+        }
+        return w;
+    }();
+
+    static inline std::uint32_t sample_count(const std::uint8_t* start,
+                                             std::size_t step,
+                                             std::uint8_t v) noexcept
+    {
+        const __m128i needle = _mm_set1_epi8(static_cast<char>(v));
+        __m128i acc = _mm_setzero_si128();
+        for (std::size_t c = 0; c < 8; ++c) {
+            const auto* p = reinterpret_cast<const __m128i*>(start + c * step);
+            for (int k = 0; k < 8; ++k)
+                acc = _mm_sub_epi8(acc, _mm_cmpeq_epi8(_mm_loadu_si128(p + k), needle));
+        }
+        const __m128i sum = _mm_sad_epu8(acc, _mm_setzero_si128());
+        return static_cast<std::uint32_t>(_mm_cvtsi128_si32(sum) + _mm_cvtsi128_si32(_mm_srli_si128(sum, 8)));
+    }
+
+    static inline bool select_anchors(const std::uint8_t* start, const std::uint8_t* end,
+                                      const std::vector<std::uint16_t>& keyword,
+                                      std::size_t& prev_off, std::size_t& next_off) noexcept
+    {
+        std::span<const std::uint16_t> words{ keyword };
+        auto first_it = std::ranges::find_if(words, is_anchor);
+        if (first_it == words.end())
+            return true;
+
+        auto rev = words | std::views::reverse;
+        std::size_t first = static_cast<std::size_t>(first_it - words.begin());
+        std::size_t last = words.size() - 1 - static_cast<std::size_t>(std::ranges::find_if(rev, is_anchor) - rev.begin());
+        prev_off = first;
+        next_off = last;
+
+        if (last - first < 2 || std::ranges::none_of(words.subspan(first + 1, last - first - 1), is_anchor))
+            return false;
+
+        std::size_t range = static_cast<std::size_t>(end - start);
+        bool use_sample = range >= 64 * 1024;
+        std::size_t step = use_sample ? (range - 128) / 7 : 0;
+        std::array<std::uint32_t, 256> cached{}; // 0 = 未计算 (真实得分 >= 1)
+
+        const auto score = [words, use_sample, start, step, &cached] (std::size_t i) noexcept {
+            const std::uint8_t v = LOBYTE(words[i]);
+            if (cached[v] == 0) {
+                const std::uint32_t f = use_sample ? sample_count(start, step, v) : 0u;
+                cached[v] = (((f <= 16u ? 0u : f) << 8) | byte_weight[v]) + 1u;
+            }
+            return cached[v];
+        };
+
+        std::size_t best0 = first, best1 = 0, best1_dist = 0;
+        std::uint32_t best0_score = score(first), best1_score = ~0u;
+
+        for (std::size_t i = first + 1; i <= last; ++i)
+        {
+            if (is_anchor(words[i]))
+            {
+                if (const auto s = score(i); s < best0_score) {
+                    best0 = i; best0_score = s;
+                }
+            }
+        }
+
+        for (std::size_t i = first; i <= last; ++i)
+        {
+            if (i == best0 || !is_anchor(words[i]))
+                continue;
+            const std::uint32_t s = score(i);
+            const std::size_t dist = (i > best0) ? (i - best0) : (best0 - i);
+            if (s < best1_score || (s == best1_score && dist > best1_dist))
+                best1 = i; best1_score = s; best1_dist = dist;
+        }
+
+        const auto [lo, hi] = std::ranges::minmax(best0, best1);
+        prev_off = lo;
+        next_off = hi;
+        return false;
+    }
+
     template <typename T>
     static bool search_result(std::uint8_t* pos,  // Match start address returned by the scanner
                               std::size_t offset, // Byte offset from the match start; base = pos + offset
@@ -633,7 +752,10 @@ namespace details
         using mask_type = std::uint16_t;
 
         static constexpr std::size_t block = sizeof(type);
-
+        static inline type cmpeq(type a, type b) noexcept { return _mm_cmpeq_epi8(a, b); }
+        static inline type band(type a, type b) noexcept { return _mm_and_si128(a, b); }
+        static inline type bor(type a, type b) noexcept { return _mm_or_si128(a, b); }
+        static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm_movemask_epi8(a)); }
         static inline type set1(std::uint8_t v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm_loadu_si128(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm_load_si128(static_cast<const type*>(p)); }
@@ -670,7 +792,9 @@ namespace details
         using mask_type = std::uint32_t;
 
         static constexpr std::size_t block = sizeof(type);
-
+        static inline type cmpeq(type a, type b) noexcept { return _mm256_cmpeq_epi8(a, b); }
+        static inline type bor(type a, type b) noexcept { return _mm256_or_si256(a, b); }
+        static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm256_movemask_epi8(a)); }
         static inline type set1(std::uint8_t v) noexcept { return _mm256_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm256_loadu_si256(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm256_load_si256(static_cast<const type*>(p)); }
@@ -734,8 +858,8 @@ namespace details
         {
             std::vector<std::array<std::uint8_t, block>> patterns;
             std::vector<std::array<std::uint8_t, block>> masks;
-// Many [[gnu::vector_size(N)]] types might lead to a -Wpsabi warning which is
-// irrelevant as those functions never appear on ABI borders
+            // Many [[gnu::vector_size(N)]] types might lead to a -Wpsabi warning which is
+            // irrelevant as those functions never appear on ABI borders
             SIMD_DIAG_PUSH
                 std::vector<typename traits::type> patterns_v;
             std::vector<typename traits::type> masks_v;
@@ -882,17 +1006,20 @@ namespace details
                                                               traits::load(next_pos), next));
             }
 
-            template <typename U>
+            template <typename U, typename F>
             static inline std::uint8_t* match(std::uint8_t* pos,     // Start address of the current block
                                               std::uint8_t* end,     // Last valid match start (inclusive), i.e. range_end - pattern_size
                                               std::size_t remain,    // Bytes from `pos` to the end of the scan range
                                               U m,                   // Candidate bitmap, bit k corresponds to pos + k
-                                              const typename matcher_t::context& ctx
+                                              const typename matcher_t::context& ctx,
+                                              std::size_t& matches,
+                                              std::size_t index,
+                                              F& filter
             )
             {
                 // Walk the bitmap from the lowest set bit to the highest.
                 // Candidate addresses are therefore strictly increasing.
-                for (; m; m = static_cast<mask_t>(m & (m - 1)))
+                for (; m; m = static_cast<U>(m & (m - 1)))
                 {
                     std::uint8_t* cursor = pos + static_cast<std::size_t>(std::countr_zero(m));
                     // The bitmap covers a whole block, but near the end of the scan range
@@ -903,7 +1030,8 @@ namespace details
                         break;
                     }
 
-                    if (matcher_t::match(cursor, remain, ctx)) {
+                    if (matcher_t::match(cursor, remain, ctx) &&
+                        (details::notify(filter, cursor, ++matches) || matches == index)) {
                         return cursor;
                     }
                 }
@@ -940,6 +1068,109 @@ namespace details
     };
 
     template <typename T>
+    struct scan_traits;
+
+    // SSE2 / SSE4.1 (4 x 16B = 64B)
+    template <typename T>
+    struct scan_traits_sse
+    {
+        using traits = simd_traits<T>;
+        using vec_t = typename traits::type;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 2048;  // L2
+            if (bytes <= 64u * 1024 * 1024)  return 8192;  // L3
+            return 4096;                                   // DRAM
+        }
+
+        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+                                                 const std::uint8_t* p1,
+                                                 vec_t v0,
+                                                 vec_t v1) noexcept
+        {
+            const auto h0 = traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
+                                         traits::cmpeq(traits::load(p1 + 0), v1));
+            const auto h1 = traits::band(traits::cmpeq(traits::load(p0 + 16), v0),
+                                         traits::cmpeq(traits::load(p1 + 16), v1));
+            const auto h2 = traits::band(traits::cmpeq(traits::load(p0 + 32), v0),
+                                         traits::cmpeq(traits::load(p1 + 32), v1));
+            const auto h3 = traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
+                                         traits::cmpeq(traits::load(p1 + 48), v1));
+
+            if (traits::movemask(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3))) == 0) {
+                return 0;
+            }
+
+            return static_cast<std::uint64_t>(traits::movemask(h0))
+                | (static_cast<std::uint64_t>(traits::movemask(h1)) << 16)
+                | (static_cast<std::uint64_t>(traits::movemask(h2)) << 32)
+                | (static_cast<std::uint64_t>(traits::movemask(h3)) << 48);
+        }
+    };
+
+    template <> struct scan_traits<sse2> : scan_traits_sse<sse2> {};
+    template <> struct scan_traits<sse41> : scan_traits_sse<sse41> {};
+
+    // AVX2 (2 x 32B = 64B)
+    template <>
+    struct scan_traits<avx2>
+    {
+        using traits = simd_traits<avx2>;
+        using vec_t = typename traits::type;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;  // L2
+            return 8192;                                   // L3 / DRAM
+        }
+
+        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+                                                 const std::uint8_t* p1,
+                                                 vec_t v0,
+                                                 vec_t v1) noexcept
+        {
+            const auto h0 = traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
+                                         traits::cmpeq(traits::load(p1 + 0), v1));
+            const auto h1 = traits::band(traits::cmpeq(traits::load(p0 + 32), v0),
+                                         traits::cmpeq(traits::load(p1 + 32), v1));
+
+            if (traits::movemask(traits::bor(h0, h1)) == 0) {
+                return 0;
+            }
+
+            return static_cast<std::uint64_t>(traits::movemask(h0))
+                | (static_cast<std::uint64_t>(traits::movemask(h1)) << 32);
+        }
+    };
+
+#if HEXMATCH_HAS_AVX512
+    // AVX-512 (1 x 64B)
+    template <>
+    struct scan_traits<avx512>
+    {
+        using traits = simd_traits<avx512>;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;  // L2
+            return 8192;                                   // L3 / DRAM
+        }
+
+        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+                                                 const std::uint8_t* p1,
+                                                 traits::type v0,
+                                                 traits::type v1) noexcept
+        {
+            return static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0), v0, traits::load(p1), v1));
+        }
+    };
+#endif
+
+    template <typename T>
     struct scanner
     {
         template <typename R, typename F>
@@ -959,13 +1190,11 @@ namespace details
                 return true;
             }
 
-            const auto keyword_prev_it = std::ranges::find_if(keyword, details::is_anchor);
-            if (keyword_prev_it == keyword.end())
-                return true;
+            std::size_t anchor_prev_off = 0;
+            std::size_t anchor_next_off = 0;
 
-            const std::size_t anchor_prev_off = static_cast<std::size_t>(keyword_prev_it - keyword.begin());
-            const std::size_t anchor_next_off = keyword.size() - 1 - static_cast<std::size_t>(
-                std::ranges::find_if(keyword.rbegin(), keyword.rend(), details::is_anchor) - keyword.rbegin());
+            if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off))
+                return true;
 
             const auto matcher_context = details::matcher<T>::prepare(keyword);
 
@@ -973,39 +1202,28 @@ namespace details
             const auto anchor_v_next = details::simd_traits<T>::set1(LOBYTE(keyword[anchor_next_off]));
 
             std::uint8_t* pos = nullptr;
-            std::uint8_t* cursor = start;
             std::uint8_t* last = end - keyword.size();
+            std::size_t matches = 0;
 
-            constexpr std::size_t block = details::simd_traits<T>::block;
-            using mask_t = typename details::simd_traits<T>::mask_type;
-            constexpr mask_t bits = static_cast<mask_t>(~mask_t{ 0 });
+            const std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(static_cast<std::size_t>(end - start));
 
-            std::size_t misalign = reinterpret_cast<std::uintptr_t>(start + anchor_prev_off) & (block - 1);
-            std::size_t step = misalign ? (block - misalign) : block;
-            mask_t valid_mask = (step == block) ? bits
-                : static_cast<mask_t>((static_cast<mask_t>(1) << step) - 1);
-
-            for (std::size_t matches = 0; cursor <= last;
-                 cursor += step, step = block, valid_mask = bits)
+            for (std::uint8_t* cursor = start; cursor <= last; cursor += 64)
             {
-                if ((reinterpret_cast<std::uintptr_t>(cursor) & (64 - 1)) < block)
-                    _mm_prefetch(reinterpret_cast<const char*>(cursor + TLB_PF_DISTANCE), _MM_HINT_T0);
+                if (pf_distance != 0)
+                    _mm_prefetch(reinterpret_cast<const char*>(cursor + pf_distance), _MM_HINT_T0);
 
-                mask_t hit = static_cast<mask_t>(details::anchor<T>::impl::cmpeq_mask(cursor + anchor_prev_off,
-                                                                                      cursor + anchor_next_off,
-                                                                                      anchor_v_prev,
-                                                                                      anchor_v_next) & valid_mask);
 
+                auto hit = details::scan_traits<T>::cmpeq_mask64(cursor + anchor_prev_off,
+                                                                 cursor + anchor_next_off,
+                                                                 anchor_v_prev,
+                                                                 anchor_v_next);
                 if (hit == 0) {
                     continue;
                 }
 
-                std::uint8_t* matched = details::anchor<T>::impl::match(cursor, last, static_cast<std::size_t>(end - cursor),
-                                                                        hit,
-                                                                        matcher_context);
-
-                if (matched && (details::notify(filter, matched, ++matches) || matches == index)) {
-                    pos = matched;
+                pos = details::anchor<T>::impl::match(cursor, last, static_cast<std::size_t>(end - cursor),
+                                                      hit, matcher_context, matches, index, filter);
+                if (pos != nullptr) {
                     break;
                 }
             }
@@ -1037,14 +1255,11 @@ namespace details
                 return true;
             }
 
-            const auto keyword_prev_it = std::ranges::find_if(keyword, details::is_anchor);
-            if (keyword_prev_it == keyword.end()) {
+            std::size_t anchor_prev_off = 0;
+            std::size_t anchor_next_off = 0;
+            if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off)) {
                 return true;
             }
-
-            const std::size_t anchor_prev_off = static_cast<std::size_t>(keyword_prev_it - keyword.begin());
-            const std::size_t anchor_next_off = keyword.size() - 1 - static_cast<std::size_t>(
-                std::ranges::find_if(keyword.rbegin(), keyword.rend(), details::is_anchor) - keyword.rbegin());
             const std::size_t anchor_offset = anchor_next_off - anchor_prev_off;
             const auto anchor_v_prev = LOBYTE(keyword[anchor_prev_off]);
             const auto anchor_v_next = LOBYTE(keyword[anchor_next_off]);

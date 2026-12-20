@@ -10,7 +10,7 @@
   </Folder>
   <Folder Name="/third-party/">
     <Project Path="third-party/benchmark/vsprojects/src/benchmark.vcxproj" Id="c7bf53f9-b848-3283-8f44-6cd53d6c703d">
-      <Platform Project="Win32" />
+      <Platform Solution="Debug|x64" Project="Win32" />
     </Project>
   </Folder>
   <Project Path="vsprojects/benchmark.vcxproj" Id="89a3a206-7b08-4a63-862f-50c350a89836" />

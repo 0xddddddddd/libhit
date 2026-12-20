@@ -131,18 +131,33 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 
 ### 32 MB 数据集
 
-> 使用 `Release\benchmark.exe`（Win32 Release，Visual Studio `/GL` + `/LTCG` + `/Oi`）测得；32 MiB 数据完全位于本机 36 MiB L3 缓存内。
+> 32 MiB 数据完全位于本机 36 MiB L3 缓存内（Visual Studio Release，`/GL` + `/LTCG` + `/Oi`）。
+
+#### x86（`Release\benchmark.exe`）
 
 | 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 5.49 ms | 5.45 ms | 129 | 5.69 GiB/s |
-| Scalar | 4 | 5.71 ms | 5.92 ms | 124 | 21.89 GiB/s |
-| SSE2 | 1 | 1.38 ms | 1.37 ms | 503 | 22.72 GiB/s |
-| SSE2 | 4 | 1.67 ms | 1.67 ms | 440 | 74.77 GiB/s |
-| SSE4.1 | 1 | 1.37 ms | 1.38 ms | 511 | 22.80 GiB/s |
-| SSE4.1 | 4 | 1.59 ms | 1.61 ms | 428 | 78.49 GiB/s |
-| AVX2 | 1 | 0.976 ms | 0.987 ms | 728 | 32.01 GiB/s |
-| AVX2 | 4 | 1.40 ms | 1.36 ms | 540 | 89.36 GiB/s |
+| Scalar | 1 | 5.63 ms | 5.62 ms | 125 | 5.55 GiB/s |
+| Scalar | 4 | 6.42 ms | 6.61 ms | 104 | 19.46 GiB/s |
+| SSE2 | 1 | 0.750 ms | 0.733 ms | 917 | 41.68 GiB/s |
+| SSE2 | 4 | 0.957 ms | 0.924 ms | 744 | 130.68 GiB/s |
+| SSE4.1 | 1 | 0.755 ms | 0.764 ms | 900 | 41.39 GiB/s |
+| SSE4.1 | 4 | 0.948 ms | 0.924 ms | 744 | 131.80 GiB/s |
+| AVX2 | 1 | 0.672 ms | 0.671 ms | 1025 | 46.53 GiB/s |
+| AVX2 | 4 | 0.890 ms | 0.901 ms | 832 | 140.39 GiB/s |
+
+#### x64（`x64\Release\benchmark.exe`）
+
+| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Scalar | 1 | 2.92 ms | 2.90 ms | 232 | 10.71 GiB/s |
+| Scalar | 4 | 3.10 ms | 3.12 ms | 220 | 40.33 GiB/s |
+| SSE2 | 1 | 0.723 ms | 0.695 ms | 944 | 43.20 GiB/s |
+| SSE2 | 4 | 0.937 ms | 0.957 ms | 784 | 133.40 GiB/s |
+| SSE4.1 | 1 | 0.731 ms | 0.741 ms | 907 | 42.75 GiB/s |
+| SSE4.1 | 4 | 0.954 ms | 0.956 ms | 752 | 130.98 GiB/s |
+| AVX2 | 1 | 0.702 ms | 0.699 ms | 983 | 44.52 GiB/s |
+| AVX2 | 4 | 0.930 ms | 0.957 ms | 784 | 134.39 GiB/s |
 
 ### 64 MB 数据集
 

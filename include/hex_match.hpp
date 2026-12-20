@@ -29,6 +29,14 @@
 *      "??" -> 0x0000
 *
 * Only words with mask == 0xFF can be used as a memchr anchor.
+*
+* Memory safety:
+*      This header does not guarantee protection against out-of-bounds memory
+*      accesses. Callers must ensure that the scan range [start, end) lies
+*      within valid, readable memory (and, for SIMD paths, that memory near
+*      `end` remains readable for up to one full SIMD block past `end`, e.g.
+*      16/32/64 bytes for SSE/AVX2/AVX-512, since anchor/tail vector loads
+*      may read beyond `end`).
 */
 
 // Author: 0xddddddddd
@@ -160,6 +168,15 @@ enum match_type
     match_constant,
     match_imm,
     match_address
+};
+
+// 后续更新接口使用
+struct match_options
+{
+    std::size_t index = 1;                  // 从 1 开始
+    std::size_t offset = 0;                 // 相对匹配起点的偏移
+    std::size_t size = 0;                   // 仅 match_constant 使用（1/2/4/8）
+    match_type  type = match_address;       // 结果解析方式
 };
 
 enum class match_mode
@@ -551,6 +568,46 @@ namespace details
     template <typename T>
     inline constexpr bool is_text_v = std::is_convertible_v<const T&, std::string_view>;
 
+    template <typename K, typename = void>
+    struct pattern_traits;
+
+    template <typename K>
+    struct pattern_traits<K, std::enable_if_t<is_text_v<K>>>
+    {
+        static inline bool resolve(const K& keyword,
+                                   std::vector<std::uint16_t>& buffer
+        )
+        {
+            if constexpr (std::is_pointer_v<K>) {
+                if (keyword == nullptr) {
+                    return true;
+                }
+            }
+
+            std::string_view sv(keyword);
+            if (sv.empty() || hexdigit_to_xdigit(sv, buffer)) {
+                return true;
+            }
+
+            return false;
+        }
+    };
+
+    template <>
+    struct pattern_traits<std::vector<std::uint16_t>>
+    {
+        static inline bool resolve(const std::vector<std::uint16_t>& keyword,
+                                   std::vector<std::uint16_t>& buffer
+        ) noexcept
+        {
+            if (keyword.empty()) {
+                return true;
+            }
+
+            return false;
+        }
+    };
+
     template <typename T> struct simd_traits;
 
     template <> struct simd_traits<scalar>
@@ -668,11 +725,11 @@ namespace details
             std::vector<std::array<std::uint8_t, block>> masks;
 // Many [[gnu::vector_size(N)]] types might lead to a -Wpsabi warning which is
 // irrelevant as those functions never appear on ABI borders
-SIMD_DIAG_PUSH
-            std::vector<typename traits::type> patterns_v;
+            SIMD_DIAG_PUSH
+                std::vector<typename traits::type> patterns_v;
             std::vector<typename traits::type> masks_v;
-SIMD_DIAG_POP
-            std::size_t size;
+            SIMD_DIAG_POP
+                std::size_t size;
             std::size_t blocks;                                 // 完整块数
             std::size_t tail;                                   // 尾部字节数
             std::size_t tail_pos;
@@ -906,30 +963,39 @@ SIMD_DIAG_POP
 
             std::uint8_t* pos = nullptr;
             std::uint8_t* cursor = start;
+            std::uint8_t* last = end - keyword.size();
 
-            for (std::size_t matches = 0, i = 0; cursor + keyword.size() <= end;
-                 cursor += details::simd_traits<T>::block, i += details::simd_traits<T>::block)
+            constexpr std::size_t block = details::simd_traits<T>::block;
+            using mask_t = typename details::simd_traits<T>::mask_type;
+            constexpr mask_t bits = static_cast<mask_t>(~mask_t{ 0 });
+
+            std::size_t misalign = reinterpret_cast<std::uintptr_t>(start + anchor_prev_off) & (block - 1);
+            std::size_t step = misalign ? (block - misalign) : block;
+            mask_t valid_mask = (step == block) ? bits
+                : static_cast<mask_t>((static_cast<mask_t>(1) << step) - 1);
+
+            for (std::size_t matches = 0; cursor <= last;
+                 cursor += step, step = block, valid_mask = bits)
             {
-                if ((i & (64 - 1)) == 0)
-                    _mm_prefetch(reinterpret_cast<const char*>(start + i + TLB_PF_DISTANCE), _MM_HINT_T0);
+                if ((reinterpret_cast<std::uintptr_t>(cursor) & (64 - 1)) < block)
+                    _mm_prefetch(reinterpret_cast<const char*>(cursor + TLB_PF_DISTANCE), _MM_HINT_T0);
 
-                typename details::simd_traits<T>::mask_type hit =
-                    details::anchor<T>::impl::cmpeq_mask(cursor + anchor_prev_off,
-                                                         cursor + anchor_next_off,
-                                                         anchor_v_prev,
-                                                         anchor_v_next);
+                mask_t hit = static_cast<mask_t>(details::anchor<T>::impl::cmpeq_mask(cursor + anchor_prev_off,
+                                                                                      cursor + anchor_next_off,
+                                                                                      anchor_v_prev,
+                                                                                      anchor_v_next) & valid_mask);
 
                 if (hit == 0) {
                     continue;
                 }
 
-                std::size_t remain = static_cast<std::size_t>(end - cursor);
-                pos = details::anchor<T>::impl::match(cursor, end, remain,
-                                                      hit,
-                                                      matcher_context);
-                if (pos) {
-                    if (details::notify(filter, pos, ++matches) || matches == index)
-                        break;
+                std::uint8_t* matched = details::anchor<T>::impl::match(cursor, last, static_cast<std::size_t>(end - cursor),
+                                                                        hit,
+                                                                        matcher_context);
+
+                if (matched && (details::notify(filter, matched, ++matches) || matches == index)) {
+                    pos = matched;
+                    break;
                 }
             }
 
@@ -975,36 +1041,29 @@ SIMD_DIAG_POP
             const auto ctx = details::matcher<details::scalar>::prepare(keyword);
 
             std::uint8_t* pos = nullptr;
-            std::uint8_t* cursor = start;
+            std::uint8_t* last = end - keyword.size();
+            std::uint8_t* anchor_base = start + anchor_prev_off;
+            std::size_t search_len = static_cast<std::size_t>(last - start) + 1;
 
-            for (std::size_t matches = 0, consumed = 0, remaining = static_cast<std::size_t>(end - start);
-                 cursor + keyword.size() <= end; ) {
-                std::uint8_t* hit = static_cast<std::uint8_t*>(std::memchr(cursor + consumed,
+            for (std::size_t matches = 0, consumed = 0; consumed < search_len; ) {
+                std::uint8_t* hit = static_cast<std::uint8_t*>(std::memchr(anchor_base + consumed,
                                                                            anchor_v_prev,
-                                                                           remaining - consumed));
-                if(!hit)
+                                                                           search_len - consumed));
+                if (!hit)
                     break;
 
-                std::size_t remain = static_cast<std::size_t>(end - hit);
-
-                if (hit + anchor_offset > end || remain < keyword.size())
-                    break;
-
-                if (hit[anchor_offset] == anchor_v_next)
-                {
-                    pos = details::anchor<details::scalar>::impl::match(hit,
-                                                                        end,
-                                                                        anchor_prev_off,
-                                                                        ctx
-                    );
-
-                    if (pos) {
-                        if (details::notify(filter, pos, ++matches) || matches == index)
-                            break;
+                if (hit[anchor_offset] == anchor_v_next) {
+                    std::uint8_t* matched = details::anchor<details::scalar>::impl::match(hit,
+                                                                                          last,
+                                                                                          anchor_prev_off,
+                                                                                          ctx);
+                    if (matched && (details::notify(filter, matched, ++matches) || matches == index)) {
+                        pos = matched;
+                        break;
                     }
                 }
 
-                consumed = static_cast<std::size_t>(hit - cursor) + 1;
+                consumed = static_cast<std::size_t>(hit - anchor_base) + 1;
             }
 
             if (pos == nullptr) {
@@ -1028,24 +1087,17 @@ static bool search_pattern_simd(std::uint8_t* start, // Start address of the sca
                                 F&& filter           // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searching
 )
 {
-    if (keyword.empty()) {
-        return true;
+    std::vector<std::uint16_t> buffer;
+    {
+        if (details::pattern_traits<std::remove_cvref_t<K>>::resolve(keyword, buffer)) {
+            return true;
+        }
     }
 
-    if constexpr (details::is_text_v<K>)
-    {
-        std::vector<std::uint16_t> buffer;
-        {
-            if (hexdigit_to_xdigit(keyword, buffer)) {
-                return true;
-            }
-            return details::scanner<T>::search_pattern(start, end, buffer, index, offset, size, type, address, std::forward<F>(filter));
-        }
-    } else {
-        return details::scanner<T>::search_pattern(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-    }
-    // warning C4702
-    // return true;
+    return details::scanner<T>::search_pattern(start, end,
+                                               buffer,
+                                               index, offset, size, type, address,
+                                               std::forward<F>(filter));
 }
 
 template <typename K, typename R, typename F>

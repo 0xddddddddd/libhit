@@ -10,9 +10,18 @@
 
 namespace
 {
+    static void print_rule(char left, char fill, char mid, char right)
+    {
+        printf("%c", left);
+        for (int i = 0; i < 15; ++i) putchar(fill);
+        printf("%c", mid);
+        for (int i = 0; i < 53; ++i) putchar(fill);
+        printf("%c\n", right);
+    }
+
     static void print_time(const char* name, std::uint64_t ns)
     {
-        printf("%-12s= %llu ns | %.3f us | %.3f ms | %.6f s\n",
+        printf("|   %-11s | %12llu | %11.3f | %9.3f | %10.6f |\n",
                name,
                static_cast<unsigned long long>(ns),
                ns / 1e3,
@@ -164,25 +173,38 @@ int main()
     const double ok_rate = total ? ok * 100.0 / total : 0.0;
     const double fail_rate = total ? fail * 100.0 / total : 0.0;
 
-    printf("\n");
-    printf("total       = %zu\n", total);
-    printf("success     = %zu (%.2f%%)\n", ok, ok_rate);
-    printf("fail        = %zu (%.2f%%)\n", fail, fail_rate);
-    printf("  search    = %zu\n", fail_search);
-    printf("  offset    = %zu\n", fail_offset);
+    auto print_row = [](const char* label, const std::string& value) {
+        printf("| %-13s | %-51s |\n", label, value.c_str());
+    };
 
     printf("\n");
+    print_rule('+', '-', '-', '+');
+    printf("| %-67s |\n", "                    libhit Random Test Summary");
+    print_rule('+', '-', '+', '+');
+    print_row("Result", std::format("Total : {:>8}", total));
+    print_row("",       std::format("Pass  : {:>8}  ({:>6.2f}%)", ok, ok_rate));
+    print_row("",       std::format("Fail  : {:>8}  ({:>6.2f}%)", fail, fail_rate));
+    print_row("",       std::format("  - search error : {}", fail_search));
+    print_row("",       std::format("  - offset error : {}", fail_offset));
+
     if (total) {
-        print_time("time total", time_total);
-        print_time("time avg", time_total / total);
-        print_time("time min", time_min);
-        print_time("time max", time_max);
+        print_rule('+', '-', '+', '+');
+        printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Timing", "ns", "us", "ms", "s");
+        print_time("total", time_total);
+        print_time("avg", time_total / total);
+        print_time("min", time_min);
+        print_time("max", time_max);
 
-        const double mb = bytes_total / (1024.0 * 1024.0);
+        const double mib = bytes_total / (1024.0 * 1024.0);
         const double sec = time_total / 1e9;
-        printf("%-12s= %.2f MB in %.3f s (%.2f MB/s)\n",
-               "throughput", mb, sec, sec > 0 ? mb / sec : 0.0);
+        print_rule('+', '-', '+', '+');
+        print_row("Throughput", std::format("{:.2f} MiB in {:.3f} s ({:.2f} MiB/s)",
+                                            mib, sec, sec > 0 ? mib / sec : 0.0));
     }
+
+    print_rule('+', '-', '+', '+');
+    print_row("Status", (fail == 0) ? "PASS" : "FAIL");
+    print_rule('+', '-', '+', '+');
 
     return 0;
 }

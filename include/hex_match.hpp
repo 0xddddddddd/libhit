@@ -30,13 +30,125 @@
 *
 * Only words with mask == 0xFF can be used as a memchr anchor.
 *
-* Memory safety:
-*      This header does not guarantee protection against out-of-bounds memory
-*      accesses. Callers must ensure that the scan range [start, end) lies
-*      within valid, readable memory (and, for SIMD paths, that memory near
-*      `end` remains readable for up to 64 bytes past `end` for all SIMD paths
-*      (SSE/AVX2/AVX-512), since the unified 64B anchor loop may read up to 63
-*      bytes beyond `end`).
+* Memory safety & AI usage guidelines (READ CAREFULLY):
+*      This header NEVER guarantees out-of-bounds protection on any scan range,
+*      offset, or constant read. Any AI or caller integrating this library MUST
+*      enforce ALL of the following invariants:
+*
+*      1. Valid scan range:
+*         [start, end) MUST be a valid, readable half-open memory range with
+*         start < end and keyword_length <= (end - start).
+*      2. SIMD tail readability (64 bytes):
+*         For ALL SIMD paths (sse2 / sse41 / avx2 / avx512), memory MUST remain
+*         readable for up to 64 bytes past `end` (the unified 64B anchor loop may
+*         read up to 63 bytes beyond `end`). If you cannot guarantee that tail
+*         (e.g. tight end-of-section / end-of-page buffer), copy with 64B padding
+*         or use the scalar path.
+*      3. Post-match read bounds:
+*         search_result() does NOT bounds-check `offset` or `size`. Ensure
+*         [match + offset, match + offset + size) is readable for match_constant
+*         (size must be 1, 2, 4, or 8) and [match + offset, match + offset + 5)
+*         is readable for match_imm (reads int32_t rel32 at match + offset + 1).
+*      4. Inverted return convention (DO NOT MISREAD):
+*         hexdigit_to_xdigit() and ALL search_pattern*() functions return:
+*           false -> SUCCESS (valid signature / match found)
+*           true  -> FAILURE (invalid or empty signature / no anchor / not found)
+*         Always check `if (!search_pattern_avx2(...))` for a hit, NOT `if (...)`.
+*      5. Exact-byte anchor required:
+*         Every pattern MUST contain at least one exact byte (mask == 0xFF, e.g.
+*         "48", NOT "??", "4?", or "?8"). Patterns without one fail and return true.
+*      6. Runtime CPU dispatch:
+*         search_pattern*() does NOT check ISA support automatically. Before
+*         calling sse41 / avx2 / avx512 paths, guard with details::cpu_ok<T>()
+*         (where T is details::sse41 / details::avx2 / details::avx512).
+*      7. Build & macro notes:
+*         - Requires C++20 (/std:c++20 or -std=c++20).
+*         - `search_pattern_avx512` and `match_mode::avx512` exist only when
+*           HEXMATCH_HAS_AVX512 == 1.
+*         - Use std::uint64_t for `address` when reading match_constant(size = 8)
+*           on x86 to avoid truncation.
+*
+* Public API reference:
+*
+*      hexdigit_to_xdigit(const std::string_view& data,
+*                         std::vector<std::uint16_t>& buffer) -> bool
+*        Parses a hex signature (whitespace-separated tokens like "48 8B ?? 5?")
+*        into pattern words. Returns false on success, true on empty/invalid input.
+*
+*      Convenience wrappers (all accept pointer or integer `start`/`end`,
+*      `const std::string_view& keyword`, pointer or integer `address`, and
+*      optional `filter` defaulting to details::filter_default{}):
+*        search_pattern(start, end, keyword, index, offset, size, type, address, filter = {})         // scalar
+*        search_pattern_sse2(start, end, keyword, index, offset, size, type, address, filter = {})    // SSE2
+*        search_pattern_sse41(start, end, keyword, index, offset, size, type, address, filter = {})   // SSE4.1
+*        search_pattern_avx2(start, end, keyword, index, offset, size, type, address, filter = {})    // AVX2
+*        search_pattern_avx512(start, end, keyword, index, offset, size, type, address, filter = {})  // AVX-512 (if HEXMATCH_HAS_AVX512)
+*
+*      Generic SIMD entry points (no default argument for `filter`; pass
+*      details::filter_default{}, nullptr, or a callable; `keyword` may be a
+*      hex string or a pre-parsed std::vector<std::uint16_t>):
+*        search_pattern_simd<T>(start, end, keyword, index, offset, size, type, address, filter)
+*          T is one of: details::scalar, details::sse2, details::sse41, details::avx2, details::avx512.
+*        search_pattern_simd(start, end, keyword, index, offset, size, type, mode, address, filter)
+*          mode is match_mode::{scalar, sse2, sse41, avx2, avx512}.
+*
+*      Parameters:
+*        start   : Start address (inclusive) of the readable scan range.
+*        end     : End address (exclusive) of the readable scan range.
+*        keyword : Pattern string (e.g. "E8 ?? ?? ?? ??") or pre-parsed vector.
+*        index   : 1-based match index to select (1 = first, 2 = second, ...).
+*                  Pass 0 with a filter returning false to enumerate all matches.
+*        offset  : Byte offset added to the match start before computing result.
+*        size    : match_constant only: bytes to read (must be 1, 2, 4, or 8);
+*                  ignored (pass 0) for match_address and match_imm.
+*        type    : match_address  -> result = match + offset
+*                  match_imm      -> result = (match + offset) + 5 + *(int32_t*)(match + offset + 1)
+*                  match_constant -> result = read<1/2/4/8 bytes>(match + offset)
+*        mode    : match_mode enum selecting the backend at runtime.
+*        address : Output reference (pointer or integer type).
+*        filter  : Optional callback bool(const std::uint8_t* pos, std::size_t nth).
+*                  `pos` is the match start; `nth` is 1-based. Return true to stop
+*                  and output `pos`, or false to continue searching.
+*
+* Examples (assume `buf` is valid with at least 64 readable bytes past `end`):
+*
+*      // 1. Find first match address with AVX2 (guarded by cpu_ok):
+*      void* addr = nullptr;
+*      if (details::cpu_ok<details::avx2>() &&
+*          !search_pattern_avx2(buf, end, "48 8B ?? ?? 89 5C 24 ??", 1, 0, 0, match_address, addr)) {
+*          // Found at `addr`
+*      }
+*
+*      // 2. Resolve rel32 call target (E8 rel32) with SSE2:
+*      std::uintptr_t target = 0;
+*      if (!search_pattern_sse2(buf, end, "E8 ?? ?? ?? ?? 48 85 C0", 1, 0, 0, match_imm, target)) {
+*          // Call target is in `target`
+*      }
+*
+*      // 3. Read an 8-byte constant at (match + 2) with scalar (no 64B tail needed):
+*      std::uint64_t value = 0;
+*      if (!search_pattern(buf, end, "48 B8 ?? ?? ?? ?? ?? ?? ?? ??", 1, 2, 8, match_constant, value)) {
+*          // Constant is in `value`
+*      }
+*
+*      // 4. Pre-parse once and scan repeatedly with search_pattern_simd:
+*      std::vector<std::uint16_t> pattern;
+*      if (!hexdigit_to_xdigit("55 48 8B EC ?? ?? 57", pattern)) {
+*          void* hit = nullptr;
+*          if (!search_pattern_simd<details::sse2>(buf, end, pattern, 1, 0, 0,
+*                                                  match_address, hit, details::filter_default{})) {
+*              // Found at `hit`
+*          }
+*      }
+*
+*      // 5. Enumerate all matches with a filter callback:
+*      std::vector<const std::uint8_t*> hits;
+*      void* unused = nullptr;
+*      search_pattern_sse2(buf, end, "48 89 5C 24 ??", 0, 0, 0, match_address, unused,
+*          [&hits](const std::uint8_t* pos, std::size_t) {
+*              hits.push_back(pos);
+*              return false; // keep scanning
+*          });
 */
 
 // Author: 0xddddddddd

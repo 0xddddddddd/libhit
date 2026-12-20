@@ -538,14 +538,16 @@ namespace details
         }
     }
 
-    template <typename T>
-    static T address_cast(std::uintptr_t value) noexcept
+    template <typename T, typename U>
+    static T address_cast(U value) noexcept
     {
         static_assert(std::is_pointer_v<T> || std::is_integral_v<T>,
                       "address type must be a pointer or an integer");
+        static_assert(std::is_integral_v<U>,
+                      "value type must be an integer");
 
         if constexpr (std::is_pointer_v<T>) {
-            return reinterpret_cast<T>(value);
+            return reinterpret_cast<T>(static_cast<std::uintptr_t>(value));
         } else {
             return static_cast<T>(value);
         }
@@ -667,10 +669,10 @@ namespace details
         switch (type) {
             case match_constant:
                 switch (size) {
-                    case 1: address = details::address_cast<T>(static_cast<std::uintptr_t>(CastGet(std::uint8_t, base)));  return false;
-                    case 2: address = details::address_cast<T>(static_cast<std::uintptr_t>(CastGet(std::uint16_t, base))); return false;
-                    case 4: address = details::address_cast<T>(static_cast<std::uintptr_t>(CastGet(std::uint32_t, base))); return false;
-                    case 8: address = details::address_cast<T>(static_cast<std::uintptr_t>(CastGet(std::uint64_t, base))); return false;
+                    case 1: address = details::address_cast<T>(CastGet(std::uint8_t, base));  return false;
+                    case 2: address = details::address_cast<T>(CastGet(std::uint16_t, base)); return false;
+                    case 4: address = details::address_cast<T>(CastGet(std::uint32_t, base)); return false;
+                    case 8: address = details::address_cast<T>(CastGet(std::uint64_t, base)); return false;
                     default: break;
                 }
                 return true;

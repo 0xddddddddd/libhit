@@ -7,7 +7,7 @@
     <Project Path="vsprojects/small/small.vcxproj" Id="44ab0411-3eba-4e33-8ac9-5d7d7bb113a0" />
     <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />
     <Project Path="vsprojects/small_filter/small_filter.vcxproj" Id="d53c79e5-1277-4cf3-a801-2cb242a100dd" />
-    <Project Path="vsprojects/small_process/small_process.vcxproj" />
+    <Project Path="vsprojects/small_process/small_process.vcxproj" Id="7c423ec2-b687-43e9-a046-cf486f0b4d35" />
   </Folder>
   <Folder Name="/third-party/">
     <Project Path="third-party/benchmark/vsprojects/src/benchmark.vcxproj" Id="c7bf53f9-b848-3283-8f44-6cd53d6c703d" />

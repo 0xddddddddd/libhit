@@ -3,6 +3,9 @@
 **libhit** 是一个用于在进程内存或其他字节缓冲区中搜索十六进制字节模式的 C++20 头文件库，支持整字节和半字节通配符，并提供标量、SSE2、SSE4.1、AVX2 与 AVX-512 搜索实现。
 
 > 搜索函数接收调用者提供的有效内存区间；本库不负责读取其他进程的内存，也不负责分配或管理搜索缓冲区。
+>
+> **说明 / Note**：在 Debug 构建下，编译器通常不会积极内联关键路径上的辅助函数，因此吞吐量会明显低于 Release 模式；后续计划在 `std::simd` 可用后进一步改善这一情况。  
+> In Debug builds, throughput is significantly lower than in Release mode because compilers generally refrain from inlining helper functions on the hot path. This is expected to improve once `std::simd` is adopted.
 
 ## 功能
 

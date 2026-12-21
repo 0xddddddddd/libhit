@@ -173,7 +173,7 @@ int main()
     const double ok_rate = total ? ok * 100.0 / total : 0.0;
     const double fail_rate = total ? fail * 100.0 / total : 0.0;
 
-    auto print_row = [](const char* label, const std::string& value) {
+    auto print_row = [] (const char* label, const std::string& value) {
         printf("| %-13s | %-51s |\n", label, value.c_str());
     };
 
@@ -182,10 +182,10 @@ int main()
     printf("| %-67s |\n", "                    libhit Random Test Summary");
     print_rule('+', '-', '+', '+');
     print_row("Result", std::format("Total : {:>8}", total));
-    print_row("",       std::format("Pass  : {:>8}  ({:>6.2f}%)", ok, ok_rate));
-    print_row("",       std::format("Fail  : {:>8}  ({:>6.2f}%)", fail, fail_rate));
-    print_row("",       std::format("  - search error : {}", fail_search));
-    print_row("",       std::format("  - offset error : {}", fail_offset));
+    print_row("", std::format("Pass  : {:>8}  ({:>6.2f}%)", ok, ok_rate));
+    print_row("", std::format("Fail  : {:>8}  ({:>6.2f}%)", fail, fail_rate));
+    print_row("", std::format("  - search error : {}", fail_search));
+    print_row("", std::format("  - offset error : {}", fail_offset));
 
     if (total) {
         print_rule('+', '-', '+', '+');

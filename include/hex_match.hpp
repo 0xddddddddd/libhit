@@ -210,6 +210,14 @@
 #   define HEXMATCH_FORCEINLINE inline
 #endif
 
+#if defined(_MSC_VER)
+#   define HEXMATCH_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#   define HEXMATCH_NOINLINE __attribute__((noinline))
+#else
+#   define HEXMATCH_NOINLINE
+#endif
+
 #if defined(_MSC_VER) || (defined(__AVX512F__) && defined(__AVX512BW__))
 #   define HEXMATCH_HAS_AVX512 1
 #else
@@ -778,11 +786,11 @@ namespace details
     }
 
     template <typename T>
-    static bool search_result(std::uint8_t* pos,  // Match start address returned by the scanner
-                              std::size_t offset, // Byte offset from the match start; base = pos + offset
-                              T& address,         // Output: the resulting value or address (pointer or integer type)
-                              std::size_t size,   // match_constant only: bytes to read at base, one of 1/2/4/8
-                              match_type type     // How to interpret base: constant value / rel32 call-jmp target / raw address
+    static HEXMATCH_NOINLINE bool search_result(std::uint8_t* pos,  // Match start address returned by the scanner
+                                                std::size_t offset, // Byte offset from the match start; base = pos + offset
+                                                T& address,         // Output: the resulting value or address (pointer or integer type)
+                                                std::size_t size,   // match_constant only: bytes to read at base, one of 1/2/4/8
+                                                match_type type     // How to interpret base: constant value / rel32 call-jmp target / raw address
     )
     {
         std::uintptr_t base = reinterpret_cast<std::uintptr_t>(pos) + offset;
@@ -1239,6 +1247,51 @@ namespace details
             constexpr std::size_t scale = stride / 64;
             _mm_prefetch(reinterpret_cast<const char*>(cursor + distance * scale), _MM_HINT_T0);
         }
+        /*
+         * Cold path: builds the exact candidate bitmap for one stride (64B) block.
+         * Called only after the first-pass filter has found a candidate in the block.
+         *
+         * Parameters:
+         *   p0, p1 : Start of each anchor's window in the current block;
+         *            `stride` bytes are read from each
+         *   v0, v1 : Anchor bytes broadcast across a full machine word
+         *
+         * Returns:
+         *   Bit k is set when both p0[k] and p1[k] match their anchor bytes.
+         *   This is an anchor hit only; matcher must still verify the full pattern.
+         *
+         * How it works:
+         *   1. d = (w0 ^ v0) | (w1 ^ v1) has a zero byte wherever both anchors match.
+         *   2. ~(((d & lo7) + lo7) | d | lo7) turns zero bytes into 0x80 and all
+         *      others into 0x00. Each per-byte sum is at most 0xFE, so no carry
+         *      crosses a byte boundary.
+         *   3. Multiplying by `magic` and shifting right packs the per-byte flags
+         *      into contiguous bits.
+         *
+         * Notes:
+         *   - Assumes little-endian byte order.
+         *   - No bounds checking: `stride` bytes must be readable at both p0 and p1.
+         *   - Marked noinline to keep the hot loop compact (measured faster on MSVC).
+         */
+        static HEXMATCH_NOINLINE std::uint64_t hit_mask(const std::uint8_t* p0,
+                                                        const std::uint8_t* p1,
+                                                        vec_t v0,
+                                                        vec_t v1) noexcept
+        {
+            constexpr vec_t lo7 = static_cast<vec_t>(0x7F7F7F7F7F7F7F7FULL);
+            constexpr vec_t magic = static_cast<vec_t>(sizeof(vec_t) == 8 ? 0x0102040810204080ULL : 0x01020408ULL);
+
+            std::uint64_t bits = 0;
+
+            for (std::size_t j = 0; j < stride; j += traits::block) {
+                vec_t d = (traits::load(p0 + j) ^ v0) | (traits::load(p1 + j) ^ v1);
+                vec_t z = static_cast<vec_t>(~(((d & lo7) + lo7) | d | lo7));
+                bits |= static_cast<std::uint64_t>(static_cast<vec_t>((z >> 7) * magic)
+                                                   >> (traits::block * 8 - 8)) << j;
+            }
+
+            return bits;
+        }
 
         static HEXMATCH_FORCEINLINE bool cmpeq_mask(const std::uint8_t* p0,
                                                     const std::uint8_t* p1,
@@ -1261,18 +1314,9 @@ namespace details
                 return false;
             }
 
-            std::uint64_t bits = 0;
-            std::uint8_t b0 = static_cast<std::uint8_t>(v0);
-            std::uint8_t b1 = static_cast<std::uint8_t>(v1);
+            out.words[0] = hit_mask(p0, p1, v0, v1);
 
-            for (std::size_t j = 0; j < stride; ++j) {
-                if (p0[j] == b0 && p1[j] == b1) {
-                    bits |= std::uint64_t{ 1 } << j;
-                }
-            }
-
-            out.words[0] = bits;
-            return bits != 0;
+            return out.words[0] != 0;
         }
     };
 

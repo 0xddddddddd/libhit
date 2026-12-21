@@ -174,8 +174,13 @@
 
 #ifdef _WIN32
 #   define WIN32_LEAN_AND_MEAN
-#   define NOMINMAX
+#   ifndef NOMINMAX
+#       define NOMINMAX
+#   endif
 #   include <windows.h>
+#   if defined(__GNUC__) || defined(__clang__)
+#       include <cpuid.h>
+#   endif
 #   ifndef PF_SSE4_1_INSTRUCTIONS_AVAILABLE
 #       define PF_SSE4_1_INSTRUCTIONS_AVAILABLE 37
 #   endif
@@ -848,7 +853,7 @@ namespace details
                 return true;
             }
 
-            buffer.assign(keyword.begin(), keyword.end());
+            buffer = keyword;
 
             return false;
         }
@@ -974,13 +979,7 @@ namespace details
         {
             std::vector<std::array<std::uint8_t, block>> patterns;
             std::vector<std::array<std::uint8_t, block>> masks;
-            // Many [[gnu::vector_size(N)]] types might lead to a -Wpsabi warning which is
-            // irrelevant as those functions never appear on ABI borders
-            SIMD_DIAG_PUSH
-                std::vector<typename traits::type> patterns_v;
-            std::vector<typename traits::type> masks_v;
-            SIMD_DIAG_POP
-                std::size_t size;
+            std::size_t size;
             std::size_t blocks;                                 // 完整块数
             std::size_t tail;                                   // 尾部字节数
             std::size_t tail_pos;
@@ -993,8 +992,6 @@ namespace details
 
             context ctx{ std::vector<std::array<std::uint8_t, block>>(count),
                          std::vector<std::array<std::uint8_t, block>>(count),
-                         std::vector<typename traits::type>(0),
-                         std::vector<typename traits::type>(0),
                          keyword.size(),
                          keyword.size() / block,
                          keyword.size() % block,
@@ -1010,8 +1007,6 @@ namespace details
                     ctx.patterns[i][j] = LOBYTE(word);      // value
                     ctx.masks[i][j] = HIBYTE(word);         // mask, see "Pattern word layout"
                 }
-                ctx.patterns_v.push_back(traits::load(ctx.patterns[i].data()));
-                ctx.masks_v.push_back(traits::load(ctx.masks[i].data()));
             }
 
             return ctx;
@@ -1028,8 +1023,8 @@ namespace details
             for (std::size_t i = 0; i < ctx.blocks; ++i) {
                 const typename traits::type mem = traits::load(pos + i * block);
                 if (!traits::match(mem,
-                                   ctx.patterns_v[i],
-                                   ctx.masks_v[i])) {
+                                   traits::load(ctx.patterns[i].data()),
+                                   traits::load(ctx.masks[i].data()))) {
                     return false;
                 }
             }
@@ -1045,10 +1040,10 @@ namespace details
             // This reads up to (block - tail) bytes past the end of the pattern, so it is
             // only allowed when enough bytes remain after `pos + ctx.offset`.
             if (cursor >= ctx.offset + block && ctx.tail != 0) {
-                assert(ctx.blocks == ctx.patterns_v.size() - 1);
+                assert(ctx.blocks == ctx.patterns.size() - 1);
                 return traits::match(traits::load(pos + ctx.offset),
-                                     ctx.patterns_v[ctx.blocks],
-                                     ctx.masks_v[ctx.blocks]);
+                                     traits::load(ctx.patterns[ctx.blocks].data()),
+                                     traits::load(ctx.masks[ctx.blocks].data()));
             }
 
             // Slow path: compare the tail byte by byte, never touching memory beyond
@@ -1109,11 +1104,11 @@ namespace details
     {
         struct simd_impl
         {
-            using traits = typename simd_traits<T>;
+            using traits = simd_traits<T>;
             using mask_t = typename traits::mask_type;
             using type_t = typename traits::type;
 
-            using matcher_t = typename matcher<T>;
+            using matcher_t = matcher<T>;
 
             template <typename U>
             static inline auto cmpeq_mask(std::uint8_t* prev_pos, std::uint8_t* next_pos, U prev, U next)
@@ -1159,7 +1154,7 @@ namespace details
 
         struct scalar_impl
         {
-            using matcher_t = typename matcher<T>;
+            using matcher_t = matcher<T>;
 
             static inline std::uint8_t* match(std::uint8_t* pos,     // Start address of the current block
                                               std::uint8_t* end,     // Last valid match start (inclusive), i.e. range_end - pattern_size

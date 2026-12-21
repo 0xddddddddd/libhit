@@ -1416,6 +1416,11 @@ namespace details
             const std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(static_cast<std::size_t>(end - start));
             typename details::scan_traits<T>::mask_t hit{};
 
+            // Each iteration unconditionally loads a full `stride`-byte window starting at
+            // `cursor + anchor_*_off`, so when fewer than `stride` bytes remain near `last`
+            // it may read up to (stride - 1) bytes past `end` (63B SSE, 127B AVX2, 255B AVX-512).
+            // Callers must ensure `stride` readable bytes past `end`. Excess candidate bits
+            // past `last` are safely discarded by `cursor > end` in anchor::impl::match().
             for (std::uint8_t* cursor = start; cursor <= last;
                  cursor += details::scan_traits<T>::stride, details::scan_traits<T>::prefetch(cursor, pf_distance))
             {

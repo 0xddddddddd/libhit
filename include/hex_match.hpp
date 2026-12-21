@@ -986,10 +986,15 @@ namespace details
 
         static constexpr std::size_t block = traits::block;
 
+        struct alignas(block) block_pair
+        {
+            std::array<std::uint8_t, block> pattern{};
+            std::array<std::uint8_t, block> mask{};
+        };
+
         struct context
         {
-            std::vector<std::array<std::uint8_t, block>> patterns;
-            std::vector<std::array<std::uint8_t, block>> masks;
+            std::vector<block_pair> pairs;
             std::size_t size;
             std::size_t blocks;                                 // 完整块数
             std::size_t tail;                                   // 尾部字节数
@@ -1001,8 +1006,7 @@ namespace details
         {
             const std::size_t count = (keyword.size() + block - 1) / block;
 
-            context ctx{ std::vector<std::array<std::uint8_t, block>>(count),
-                         std::vector<std::array<std::uint8_t, block>>(count),
+            context ctx{ std::vector<block_pair>(count),
                          keyword.size(),
                          keyword.size() / block,
                          keyword.size() % block,
@@ -1015,8 +1019,8 @@ namespace details
                 const std::size_t block_size = std::min<std::size_t>(block, keyword.size() - block_offset);
                 for (std::size_t j = 0; j < block_size; ++j) {
                     const std::uint16_t word = keyword[block_offset + j];
-                    ctx.patterns[i][j] = LOBYTE(word);      // value
-                    ctx.masks[i][j] = HIBYTE(word);         // mask, see "Pattern word layout"
+                    ctx.pairs[i].pattern[j] = LOBYTE(word);      // value
+                    ctx.pairs[i].mask[j] = HIBYTE(word);         // mask, see "Pattern word layout"
                 }
             }
 
@@ -1032,10 +1036,10 @@ namespace details
             // These loads stay inside [pos, pos + pattern_size), so they are in range
             // as long as `pos` is a valid match start.
             for (std::size_t i = 0; i < ctx.blocks; ++i) {
-                const typename traits::type mem = traits::load(pos + i * block);
-                if (!traits::match(mem,
-                                   traits::load(ctx.patterns[i].data()),
-                                   traits::load(ctx.masks[i].data()))) {
+                const auto& pair = ctx.pairs[i];
+                if (!traits::match(traits::load(pos + i * block),
+                                   traits::load_aligned(pair.pattern.data()),
+                                   traits::load_aligned(pair.mask.data()))) {
                     return false;
                 }
             }
@@ -1051,16 +1055,16 @@ namespace details
             // This reads up to (block - tail) bytes past the end of the pattern, so it is
             // only allowed when enough bytes remain after `pos + ctx.offset`.
             if (cursor >= ctx.offset + block && ctx.tail != 0) {
-                assert(ctx.blocks == ctx.patterns.size() - 1);
+                assert(ctx.blocks == ctx.pairs.size() - 1);
                 return traits::match(traits::load(pos + ctx.offset),
-                                     traits::load(ctx.patterns[ctx.blocks].data()),
-                                     traits::load(ctx.masks[ctx.blocks].data()));
+                                     traits::load_aligned(ctx.pairs[ctx.blocks].pattern.data()),
+                                     traits::load_aligned(ctx.pairs[ctx.blocks].mask.data()));
             }
 
             // Slow path: compare the tail byte by byte, never touching memory beyond
             // the pattern. Used when a full-block load is not safe.
             for (std::size_t i = 0; i < ctx.tail; ++i) {
-                if (static_cast<std::uint8_t>(pos[ctx.offset + i] & ctx.masks[ctx.blocks][i]) != ctx.patterns[ctx.blocks][i]) {
+                if (static_cast<std::uint8_t>(pos[ctx.offset + i] & ctx.pairs[ctx.blocks].mask[i]) != ctx.pairs[ctx.blocks].pattern[i]) {
                     return false;
                 }
             }

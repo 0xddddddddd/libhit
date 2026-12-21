@@ -83,12 +83,42 @@ int main()
 
 ## 构建项目与示例
 
-要求 CMake 3.20 或更高版本及支持 C++20 的编译器。仓库根 CMake 项目默认在 Windows Visual Studio 生成器中选择 Win32（x86）；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。
+要求 CMake 3.20 或更高版本及支持 C++20 的编译器。仓库根 CMake 项目默认在 Windows Visual Studio 生成器中选择 Win32（x86）；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。非 MSVC 编译器会自动添加 `-march=native`。
+
+### Windows · Visual Studio（MSVC）
+
+x86（默认）：
 
 ```sh
 cmake -S . -B build
-cmake --build build --config Release
+cmake --build build --config Release -j
 ctest --test-dir build -C Release --output-on-failure
+```
+
+x64：
+
+```sh
+cmake -S . -B build-x64 -A x64
+cmake --build build-x64 --config Release -j
+ctest --test-dir build-x64 -C Release --output-on-failure
+```
+
+### Windows · MinGW / GCC
+
+单配置生成器需要在**配置阶段**指定 `-DCMAKE_BUILD_TYPE=Release`：
+
+```sh
+cmake -S . -B build-gcc -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release
+cmake --build build-gcc -j
+ctest --test-dir build-gcc --output-on-failure
+```
+
+### Linux / WSL · GCC
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure
 ```
 
 仓库包含三个示例子项目：

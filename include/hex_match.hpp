@@ -38,12 +38,14 @@
 *      1. Valid scan range:
 *         [start, end) MUST be a valid, readable half-open memory range with
 *         start < end and keyword_length <= (end - start).
-*      2. SIMD tail readability (64 bytes):
+*      2. SIMD tail readability (64B SSE, 128B AVX2, 256B AVX-512):
 *         For ALL SIMD paths (sse2 / sse41 / avx2 / avx512), memory MUST remain
-*         readable for up to 64 bytes past `end` (the unified 64B anchor loop may
-*         read up to 63 bytes beyond `end`). If you cannot guarantee that tail
-*         (e.g. tight end-of-section / end-of-page buffer), copy with 64B padding
-*         or use the scalar path.
+*         readable for `scan_traits<T>::stride` bytes past `end` (up to 63 bytes
+*         beyond `end` for 64B-stride paths, up to 127 bytes beyond `end` for
+*         AVX2's 128B-stride loop, and up to 255 bytes beyond `end` for
+*         AVX-512's 256B-stride loop). If you cannot guarantee that tail (e.g.
+*         tight end-of-section / end-of-page buffer), copy with 256B padding
+*         (or 128B/64B per target path) or use the scalar path.
 *      3. Post-match read bounds:
 *         search_result() does NOT bounds-check `offset` or `size`. Ensure
 *         [match + offset, match + offset + size) is readable for match_constant
@@ -110,7 +112,7 @@
 *                  `pos` is the match start; `nth` is 1-based. Return true to stop
 *                  and output `pos`, or false to continue searching.
 *
-* Examples (assume `buf` is valid with at least 64 readable bytes past `end`):
+* Examples (assume `buf` is valid with at least 64B / 128B (AVX2) / 256B (AVX-512) readable bytes past `end`):
 *
 *      // 1. Find first match address with AVX2 (guarded by cpu_ok):
 *      void* addr = nullptr;
@@ -877,6 +879,7 @@ namespace details
         static inline type band(type a, type b) noexcept { return _mm_and_si128(a, b); }
         static inline type bor(type a, type b) noexcept { return _mm_or_si128(a, b); }
         static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm_movemask_epi8(a)); }
+        static inline bool testz(type a) noexcept { return _mm_movemask_epi8(a) == 0; }
         static inline type set1(std::uint8_t v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm_loadu_si128(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm_load_si128(static_cast<const type*>(p)); }
@@ -949,6 +952,14 @@ namespace details
         static inline type load(const void* p) noexcept { return _mm512_loadu_si512(p); }
         static inline type load_aligned(const void* p) noexcept { return _mm512_load_si512(static_cast<const type*>(p)); }
         static inline type band(type a, type b) noexcept { return _mm512_and_si512(a, b); }
+        static inline mask_type kor(mask_type a, mask_type b) noexcept
+        {
+            return static_cast<mask_type>(_kor_mask64(static_cast<__mmask64>(a), static_cast<__mmask64>(b)));
+        }
+        static inline bool kortestz(mask_type a, mask_type b) noexcept
+        {
+            return _kortestz_mask64_u8(static_cast<__mmask64>(a), static_cast<__mmask64>(b)) != 0;
+        }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
             return static_cast<mask_type>(_mm512_cmpeq_epi8_mask(a, b));
@@ -1117,34 +1128,43 @@ namespace details
                                                               traits::load(next_pos), next));
             }
 
-            template <typename U, typename F>
+            template <typename M, typename F>
             static inline std::uint8_t* match(std::uint8_t* pos,     // Start address of the current block
                                               std::uint8_t* end,     // Last valid match start (inclusive), i.e. range_end - pattern_size
                                               std::size_t remain,    // Bytes from `pos` to the end of the scan range
-                                              U m,                   // Candidate bitmap, bit k corresponds to pos + k
+                                              const M& mask,         // Candidate bitmap, bit (i * 64 + k) corresponds to pos + i * 64 + k
                                               const typename matcher_t::context& ctx,
                                               std::size_t& matches,
                                               std::size_t index,
                                               F& filter
             )
             {
-                // Walk the bitmap from the lowest set bit to the highest.
+                // Walk each 64-bit word from the lowest set bit to the highest.
                 // Candidate addresses are therefore strictly increasing.
-                for (; m; m = static_cast<U>(m & (m - 1)))
+                for (std::size_t i = 0; i < mask.words.size(); ++i)
                 {
-                    std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
-                    std::uint8_t* cursor = pos + bit;
-                    // The bitmap covers a whole block, but near the end of the scan range
-                    // the high bits map to starts whose pattern would extend past the range.
-                    // Candidates are increasing, so once one is out of range, all the
-                    // remaining ones are too: stop here.
-                    if (cursor > end) {
-                        break;
+                    std::uint64_t m = mask.words[i];
+                    if (m == 0) {
+                        continue;
                     }
 
-                    if (matcher_t::match(cursor, remain - bit, ctx) &&
-                        (details::notify(filter, cursor, ++matches) || matches == index)) {
-                        return cursor;
+                    const std::size_t base = i * 64;
+                    for (; m; m &= (m - 1))
+                    {
+                        const std::size_t bit = base + static_cast<std::size_t>(std::countr_zero(m));
+                        std::uint8_t* cursor = pos + bit;
+                        // The bitmap covers a whole block, but near the end of the scan range
+                        // the high bits map to starts whose pattern would extend past the range.
+                        // Candidates are increasing, so once one is out of range, all the
+                        // remaining ones are too: stop here.
+                        if (cursor > end) {
+                            return nullptr;
+                        }
+
+                        if (matcher_t::match(cursor, remain - bit, ctx) &&
+                            (details::notify(filter, cursor, ++matches) || matches == index)) {
+                            return cursor;
+                        }
                     }
                 }
 
@@ -1179,6 +1199,29 @@ namespace details
         using impl = std::conditional_t<std::is_same_v<T, scalar>, scalar_impl, simd_impl>;
     };
 
+    template <std::size_t w>
+    struct bit_mask_storage
+    {
+        std::array<std::uint64_t, w> words{};
+
+        constexpr explicit operator bool() const noexcept
+        {
+            std::uint64_t any = 0;
+            for (std::size_t i = 0; i < w; ++i) {
+                any |= words[i];
+            }
+            return any != 0;
+        }
+    };
+
+    template <typename T>
+    struct bit_mask;
+
+    template <> struct bit_mask<sse2> : bit_mask_storage<1> {};
+    template <> struct bit_mask<sse41> : bit_mask_storage<1> {};
+    template <> struct bit_mask<avx2> : bit_mask_storage<2> {};
+    template <> struct bit_mask<avx512> : bit_mask_storage<4> {};
+
     template <typename T>
     struct scan_traits;
 
@@ -1188,6 +1231,8 @@ namespace details
     {
         using traits = simd_traits<T>;
         using vec_t = typename traits::type;
+        using mask_t = bit_mask<T>;
+        static constexpr std::size_t stride = 64;
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
@@ -1197,10 +1242,17 @@ namespace details
             return 4096;                                   // DRAM
         }
 
-        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
-                                                 const std::uint8_t* p1,
-                                                 vec_t v0,
-                                                 vec_t v1) noexcept
+        static inline void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
+        {
+            constexpr std::size_t scale = stride / 64;
+            _mm_prefetch(reinterpret_cast<const char*>(cursor + distance * scale), _MM_HINT_T0);
+        }
+
+        static inline bool cmpeq_mask(const std::uint8_t* p0,
+                                      const std::uint8_t* p1,
+                                      vec_t v0,
+                                      vec_t v1,
+                                      mask_t& out) noexcept
         {
             const auto h0 = traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
                                          traits::cmpeq(traits::load(p1 + 0), v1));
@@ -1211,26 +1263,29 @@ namespace details
             const auto h3 = traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
                                          traits::cmpeq(traits::load(p1 + 48), v1));
 
-            if (traits::movemask(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3))) == 0) {
-                return 0;
+            if (traits::testz(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3)))) {
+                return false;
             }
 
-            return static_cast<std::uint64_t>(traits::movemask(h0))
+            out.words[0] = static_cast<std::uint64_t>(traits::movemask(h0))
                 | (static_cast<std::uint64_t>(traits::movemask(h1)) << 16)
                 | (static_cast<std::uint64_t>(traits::movemask(h2)) << 32)
                 | (static_cast<std::uint64_t>(traits::movemask(h3)) << 48);
+            return true;
         }
     };
 
     template <> struct scan_traits<sse2> : scan_traits_sse<sse2> {};
     template <> struct scan_traits<sse41> : scan_traits_sse<sse41> {};
 
-    // AVX2 (2 x 32B = 64B)
+    // AVX2 (4 x 32B = 128B)
     template <>
     struct scan_traits<avx2>
     {
         using traits = simd_traits<avx2>;
         using vec_t = typename traits::type;
+        using mask_t = bit_mask<avx2>;
+        static constexpr std::size_t stride = 128;
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
@@ -1239,31 +1294,48 @@ namespace details
             return 8192;                                   // L3 / DRAM
         }
 
-        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
-                                                 const std::uint8_t* p1,
-                                                 vec_t v0,
-                                                 vec_t v1) noexcept
+        static inline void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
+        {
+            constexpr std::size_t scale = stride / 64;
+            _mm_prefetch(reinterpret_cast<const char*>(cursor + distance * scale), _MM_HINT_T0);
+        }
+
+        static inline bool cmpeq_mask(const std::uint8_t* p0,
+                                      const std::uint8_t* p1,
+                                      vec_t v0,
+                                      vec_t v1,
+                                      mask_t& out) noexcept
         {
             const auto h0 = traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
                                          traits::cmpeq(traits::load(p1 + 0), v1));
             const auto h1 = traits::band(traits::cmpeq(traits::load(p0 + 32), v0),
                                          traits::cmpeq(traits::load(p1 + 32), v1));
+            const auto h2 = traits::band(traits::cmpeq(traits::load(p0 + 64), v0),
+                                         traits::cmpeq(traits::load(p1 + 64), v1));
+            const auto h3 = traits::band(traits::cmpeq(traits::load(p0 + 96), v0),
+                                         traits::cmpeq(traits::load(p1 + 96), v1));
 
-            if (traits::movemask(traits::bor(h0, h1)) == 0) {
-                return 0;
+            if (traits::movemask(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3))) == 0) {
+                return false;
             }
 
-            return static_cast<std::uint64_t>(traits::movemask(h0))
+            out.words[0] = static_cast<std::uint64_t>(traits::movemask(h0))
                 | (static_cast<std::uint64_t>(traits::movemask(h1)) << 32);
+            out.words[1] = static_cast<std::uint64_t>(traits::movemask(h2))
+                | (static_cast<std::uint64_t>(traits::movemask(h3)) << 32);
+            return true;
         }
     };
 
 #if HEXMATCH_HAS_AVX512
-    // AVX-512 (1 x 64B)
+    // AVX-512 (4 x 64B = 256B)
     template <>
     struct scan_traits<avx512>
     {
         using traits = simd_traits<avx512>;
+        using vec_t = typename traits::type;
+        using mask_t = bit_mask<avx512>;
+        static constexpr std::size_t stride = 256;
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
@@ -1272,12 +1344,32 @@ namespace details
             return 8192;                                   // L3 / DRAM
         }
 
-        static inline std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
-                                                 const std::uint8_t* p1,
-                                                 traits::type v0,
-                                                 traits::type v1) noexcept
+        static inline void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
         {
-            return static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0), v0, traits::load(p1), v1));
+            constexpr std::size_t scale = stride / 64;
+            _mm_prefetch(reinterpret_cast<const char*>(cursor + distance * scale), _MM_HINT_T0);
+        }
+
+        static inline bool cmpeq_mask(const std::uint8_t* p0,
+                                      const std::uint8_t* p1,
+                                      vec_t v0,
+                                      vec_t v1,
+                                      mask_t& out) noexcept
+        {
+            const auto m0 = traits::cmpeq_mask(traits::load(p0 + 0), v0, traits::load(p1 + 0), v1);
+            const auto m1 = traits::cmpeq_mask(traits::load(p0 + 64), v0, traits::load(p1 + 64), v1);
+            const auto m2 = traits::cmpeq_mask(traits::load(p0 + 128), v0, traits::load(p1 + 128), v1);
+            const auto m3 = traits::cmpeq_mask(traits::load(p0 + 192), v0, traits::load(p1 + 192), v1);
+
+            if (traits::kortestz(traits::kor(m0, m1), traits::kor(m2, m3))) {
+                return false;
+            }
+
+            out.words[0] = m0;
+            out.words[1] = m1;
+            out.words[2] = m2;
+            out.words[3] = m3;
+            return true;
         }
     };
 #endif
@@ -1318,24 +1410,22 @@ namespace details
             std::size_t matches = 0;
 
             const std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(static_cast<std::size_t>(end - start));
+            typename details::scan_traits<T>::mask_t hit{};
 
-            for (std::uint8_t* cursor = start; cursor <= last; cursor += 64)
+            for (std::uint8_t* cursor = start; cursor <= last;
+                 cursor += details::scan_traits<T>::stride, details::scan_traits<T>::prefetch(cursor, pf_distance))
             {
-                if (pf_distance != 0)
-                    _mm_prefetch(reinterpret_cast<const char*>(cursor + pf_distance), _MM_HINT_T0);
-
-
-                auto hit = details::scan_traits<T>::cmpeq_mask64(cursor + anchor_prev_off,
-                                                                 cursor + anchor_next_off,
-                                                                 anchor_v_prev,
-                                                                 anchor_v_next);
-                if (hit == 0) {
+                if (!details::scan_traits<T>::cmpeq_mask(cursor + anchor_prev_off,
+                                                         cursor + anchor_next_off,
+                                                         anchor_v_prev,
+                                                         anchor_v_next,
+                                                         hit)) {
                     continue;
                 }
 
                 pos = details::anchor<T>::impl::match(cursor, last, static_cast<std::size_t>(end - cursor),
                                                       hit, matcher_context, matches, index, filter);
-                if (pos != nullptr) {
+                if (pos) {
                     break;
                 }
             }

@@ -173,14 +173,14 @@ namespace
 int main()
 {
     void* ret = nullptr;
-    search_pattern(hex,
-                   hex + sizeof(hex),
-                   "?? ?? 72 77 04 03",
-                   1,
-                   0,
-                   0,
-                   match_imm,
-                   ret
+    search_pattern_avx2(hex,
+                        hex + sizeof(hex),
+                        "?? ?? 72 77 04 03",
+                        1,
+                        0,
+                        0,
+                        match_imm,
+                        ret
     );
 
     assert(ret != nullptr);

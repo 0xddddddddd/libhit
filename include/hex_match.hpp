@@ -700,8 +700,9 @@ namespace details
         __m128i acc = _mm_setzero_si128();
         for (std::size_t c = 0; c < 8; ++c) {
             const auto* p = reinterpret_cast<const __m128i*>(start + c * step);
-            for (int k = 0; k < 8; ++k)
+            for (int k = 0; k < 8; ++k) {
                 acc = _mm_sub_epi8(acc, _mm_cmpeq_epi8(_mm_loadu_si128(p + k), needle));
+            }
         }
         const __m128i sum = _mm_sad_epu8(acc, _mm_setzero_si128());
         return static_cast<std::uint32_t>(_mm_cvtsi128_si32(sum) + _mm_cvtsi128_si32(_mm_srli_si128(sum, 8)));
@@ -758,8 +759,9 @@ namespace details
                 continue;
             const std::uint32_t s = score(i);
             const std::size_t dist = (i > best0) ? (i - best0) : (best0 - i);
-            if (s < best1_score || (s == best1_score && dist > best1_dist))
+            if (s < best1_score || (s == best1_score && dist > best1_dist)) {
                 best1 = i; best1_score = s; best1_dist = dist;
+            }
         }
 
         const auto [lo, hi] = std::ranges::minmax(best0, best1);
@@ -1042,7 +1044,7 @@ namespace details
             // so the bytes beyond the pattern are wildcards and never affect the result.
             // This reads up to (block - tail) bytes past the end of the pattern, so it is
             // only allowed when enough bytes remain after `pos + ctx.offset`.
-            if (cursor >= block && ctx.tail != 0) {
+            if (cursor >= ctx.offset + block && ctx.tail != 0) {
                 assert(ctx.blocks == ctx.patterns_v.size() - 1);
                 return traits::match(traits::load(pos + ctx.offset),
                                      ctx.patterns_v[ctx.blocks],
@@ -1135,7 +1137,8 @@ namespace details
                 // Candidate addresses are therefore strictly increasing.
                 for (; m; m = static_cast<U>(m & (m - 1)))
                 {
-                    std::uint8_t* cursor = pos + static_cast<std::size_t>(std::countr_zero(m));
+                    std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
+                    std::uint8_t* cursor = pos + bit;
                     // The bitmap covers a whole block, but near the end of the scan range
                     // the high bits map to starts whose pattern would extend past the range.
                     // Candidates are increasing, so once one is out of range, all the
@@ -1144,7 +1147,7 @@ namespace details
                         break;
                     }
 
-                    if (matcher_t::match(cursor, remain, ctx) &&
+                    if (matcher_t::match(cursor, remain - bit, ctx) &&
                         (details::notify(filter, cursor, ++matches) || matches == index)) {
                         return cursor;
                     }
@@ -1557,8 +1560,8 @@ static bool search_pattern_avx512(T start,                               // Star
 
 #if defined(_MSC_VER)
 #   if defined(DEBUG) || defined(_DEBUG)
-#       pragma runtime_checks("", off)
-#       pragma optimize("gt", on)
+#       pragma optimize("", on)
+#       pragma runtime_checks("", restore)
 #   endif
 #endif
 

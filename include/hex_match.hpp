@@ -865,8 +865,20 @@ namespace details
 
     template <> struct simd_traits<scalar>
     {
-        using type = std::uint8_t*;
-        static constexpr std::size_t block = 0;
+        using type = std::conditional_t<sizeof(std::uintptr_t) == 8, std::uint64_t, std::uint32_t>;
+        using mask_type = type;
+        static constexpr std::size_t block = sizeof(type);
+
+        static HEXMATCH_FORCEINLINE type set1(std::uint8_t v) noexcept
+        {
+            return static_cast<type>(0x0101010101010101ULL) * v;
+        }
+        static HEXMATCH_FORCEINLINE type load(const void* p) noexcept
+        {
+            type v = 0;
+            std::memcpy(&v, p, sizeof(v));
+            return v;
+        }
     };
 
     template <> struct simd_traits<sse2>
@@ -1044,7 +1056,7 @@ namespace details
                 }
             }
 
-            if (ctx.tail > cursor) {
+            if (ctx.tail > cursor) [[unlikely]] {
                 return false;
             }
 
@@ -1102,7 +1114,7 @@ namespace details
             return ctx;
         }
 
-        static inline bool match(const std::uint8_t* pos, const context& ctx) noexcept
+        static inline bool match(const std::uint8_t* pos, std::size_t, const context& ctx) noexcept
         {
             for (std::size_t i = 0, n = ctx.size; i < n; ++i) {
                 if (static_cast<std::uint8_t>(pos[i] & ctx.masks[i]) != ctx.patterns[i]) {
@@ -1161,7 +1173,7 @@ namespace details
                         // the high bits map to starts whose pattern would extend past the range.
                         // Candidates are increasing, so once one is out of range, all the
                         // remaining ones are too: stop here.
-                        if (cursor > end) {
+                        if (cursor > end) [[unlikely]] {
                             return nullptr;
                         }
 
@@ -1176,31 +1188,7 @@ namespace details
             }
         };
 
-        struct scalar_impl
-        {
-            using matcher_t = matcher<T>;
-
-            static inline std::uint8_t* match(std::uint8_t* pos,     // Start address of the current block
-                                              std::uint8_t* end,     // Last valid match start (inclusive), i.e. range_end - pattern_size
-                                              std::size_t offset,
-                                              const typename matcher_t::context& ctx
-            )
-            {
-                std::uint8_t* cursor = pos - offset;
-
-                if (cursor > end) {
-                    return nullptr;
-                }
-
-                if (details::matcher<details::scalar>::match(cursor, ctx)) {
-                    return cursor;
-                }
-
-                return nullptr;
-            }
-        };
-
-        using impl = std::conditional_t<std::is_same_v<T, scalar>, scalar_impl, simd_impl>;
+        using impl = simd_impl;
     };
 
     template <std::size_t w>
@@ -1221,6 +1209,7 @@ namespace details
     template <typename T>
     struct bit_mask;
 
+    template <> struct bit_mask<scalar> : bit_mask_storage<1> {};
     template <> struct bit_mask<sse2> : bit_mask_storage<1> {};
     template <> struct bit_mask<sse41> : bit_mask_storage<1> {};
     template <> struct bit_mask<avx2> : bit_mask_storage<2> {};
@@ -1228,6 +1217,64 @@ namespace details
 
     template <typename T>
     struct scan_traits;
+
+    template <>
+    struct scan_traits<scalar>
+    {
+        using traits = simd_traits<scalar>;
+        using vec_t = typename traits::type;
+        using mask_t = bit_mask<scalar>;
+        static constexpr std::size_t stride = 64;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 2048;  // L2
+            if (bytes <= 64u * 1024 * 1024)  return 8192;  // L3
+            return 4096;                                   // DRAM
+        }
+
+        static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
+        {
+            constexpr std::size_t scale = stride / 64;
+            _mm_prefetch(reinterpret_cast<const char*>(cursor + distance * scale), _MM_HINT_T0);
+        }
+
+        static HEXMATCH_FORCEINLINE bool cmpeq_mask(const std::uint8_t* p0,
+                                                    const std::uint8_t* p1,
+                                                    vec_t v0,
+                                                    vec_t v1,
+                                                    mask_t& out) noexcept
+        {
+            constexpr vec_t ones = static_cast<vec_t>(0x0101010101010101ULL);
+            constexpr vec_t highs = static_cast<vec_t>(0x8080808080808080ULL);
+            vec_t acc0 = 0, acc1 = 0;
+
+            for (std::size_t j = 0; j < stride; j += traits::block * 2) {
+                vec_t d0 = (traits::load(p0 + j) ^ v0) | (traits::load(p1 + j) ^ v1);
+                vec_t d1 = (traits::load(p0 + j + traits::block) ^ v0) | (traits::load(p1 + j + traits::block) ^ v1);
+                acc0 |= (d0 - ones) & ~d0;
+                acc1 |= (d1 - ones) & ~d1;
+            }
+
+            if (((acc0 | acc1) & highs) == 0) [[likely]] {
+                return false;
+            }
+
+            std::uint64_t bits = 0;
+            std::uint8_t b0 = static_cast<std::uint8_t>(v0);
+            std::uint8_t b1 = static_cast<std::uint8_t>(v1);
+
+            for (std::size_t j = 0; j < stride; ++j) {
+                if (p0[j] == b0 && p1[j] == b1) {
+                    bits |= std::uint64_t{ 1 } << j;
+                }
+            }
+
+            out.words[0] = bits;
+            return bits != 0;
+        }
+    };
 
     // SSE2 / SSE4.1 (4 x 16B = 64B)
     template <typename T>
@@ -1267,7 +1314,7 @@ namespace details
             const auto h3 = traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
                                          traits::cmpeq(traits::load(p1 + 48), v1));
 
-            if (traits::testz(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3)))) {
+            if (traits::testz(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3)))) [[likely]] {
                 return false;
             }
 
@@ -1319,7 +1366,7 @@ namespace details
             const auto h3 = traits::band(traits::cmpeq(traits::load(p0 + 96), v0),
                                          traits::cmpeq(traits::load(p1 + 96), v1));
 
-            if (traits::movemask(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3))) == 0) {
+            if (traits::movemask(traits::bor(traits::bor(h0, h1), traits::bor(h2, h3))) == 0) [[likely]] {
                 return false;
             }
 
@@ -1365,7 +1412,7 @@ namespace details
             const auto m2 = traits::cmpeq_mask(traits::load(p0 + 128), v0, traits::load(p1 + 128), v1);
             const auto m3 = traits::cmpeq_mask(traits::load(p0 + 192), v0, traits::load(p1 + 192), v1);
 
-            if (traits::kortestz(traits::kor(m0, m1), traits::kor(m2, m3))) {
+            if (traits::kortestz(traits::kor(m0, m1), traits::kor(m2, m3))) [[likely]] {
                 return false;
             }
 
@@ -1437,70 +1484,6 @@ namespace details
                 if (pos) {
                     break;
                 }
-            }
-
-            if (pos == nullptr) {
-                return true;
-            }
-
-            return search_result(pos, offset, address, size, type);
-        }
-    };
-
-    template <>
-    struct scanner<details::scalar>
-    {
-        template <typename R, typename F>
-        static inline bool search_pattern(std::uint8_t* start,
-                                          std::uint8_t* end,
-                                          const std::vector<std::uint16_t>& keyword,
-                                          std::size_t index,
-                                          std::size_t offset,
-                                          std::size_t size,
-                                          match_type type,
-                                          R& address,
-                                          F&& filter)
-        {
-            if (start >= end || keyword.empty() ||
-                keyword.size() > static_cast<std::size_t>(end - start)) {
-                return true;
-            }
-
-            std::size_t anchor_prev_off = 0;
-            std::size_t anchor_next_off = 0;
-            if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off)) {
-                return true;
-            }
-            const std::size_t anchor_offset = anchor_next_off - anchor_prev_off;
-            const auto anchor_v_prev = LOBYTE(keyword[anchor_prev_off]);
-            const auto anchor_v_next = LOBYTE(keyword[anchor_next_off]);
-
-            const auto ctx = details::matcher<details::scalar>::prepare(keyword);
-
-            std::uint8_t* pos = nullptr;
-            std::uint8_t* last = end - keyword.size();
-            std::uint8_t* anchor_base = start + anchor_prev_off;
-            std::size_t search_len = static_cast<std::size_t>(last - start) + 1;
-
-            for (std::size_t matches = 0, consumed = 0; consumed < search_len; ) {
-                std::uint8_t* hit = static_cast<std::uint8_t*>(std::memchr(anchor_base + consumed,
-                                                                           anchor_v_prev,
-                                                                           search_len - consumed));
-                if (!hit)
-                    break;
-
-                if (hit[anchor_offset] == anchor_v_next) {
-                    std::uint8_t* matched = details::anchor<details::scalar>::impl::match(hit,
-                                                                                          last,
-                                                                                          anchor_prev_off,
-                                                                                          ctx);
-                    if (matched && (details::notify(filter, matched, ++matches) || matches == index)) {
-                        pos = matched;
-                        break;
-                    }
-                }
-
-                consumed = static_cast<std::size_t>(hit - anchor_base) + 1;
             }
 
             if (pos == nullptr) {

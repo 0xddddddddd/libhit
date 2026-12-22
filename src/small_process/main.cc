@@ -87,18 +87,19 @@ static void scan_buffer(std::uint8_t* buf,
     void* unused = nullptr;
 
     const auto start_time = std::chrono::steady_clock::now();
-    search_pattern_simd<details::sse2>(buf,
-                                       buf + buf_size,
-                                       pattern,
-                                       0,
-                                       0,
-                                       0,
-                                       match_address,
-                                       unused,
-                                       [&] (const std::uint8_t* pos, std::size_t) {
+    search_pattern(buf,
+                   buf + buf_size,
+                   pattern,
+                   0,
+                   0,
+                   0,
+                   match_address,
+                   unused,
+                   [&] (const std::uint8_t* pos, std::size_t) {
         matches.push_back(base_addr + static_cast<std::size_t>(pos - buf));
         return false;
-    });
+    },
+                   match_mode::sse2);
     const auto end_time = std::chrono::steady_clock::now();
 
     const double elapsed_us =

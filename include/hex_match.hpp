@@ -171,6 +171,7 @@
 #include <charconv>
 #include <ranges>
 #include <memory>
+#include <type_traits>
 #include <assert.h>
 #include <immintrin.h>
 
@@ -214,19 +215,6 @@
 #   define HEXMATCH_HAS_AVX512 1
 #else
 #   define HEXMATCH_HAS_AVX512 0
-#endif
-
-#if defined(__GNUC__) || defined(__clang__)
-#   define SIMD_DIAG_PUSH   _Pragma("GCC diagnostic push") \
-                            _Pragma("GCC diagnostic ignored \"-Wignored-attributes\"")
-#   define SIMD_DIAG_POP    _Pragma("GCC diagnostic pop")
-#else
-#   define SIMD_DIAG_PUSH
-#   define SIMD_DIAG_POP
-#endif
-
-#ifndef TLB_PF_DISTANCE
-#   define TLB_PF_DISTANCE 4096
 #endif
 
 #ifndef CastSet
@@ -1673,6 +1661,51 @@ namespace details
             return search_result(pos, offset, address, size, type);
         }
     };
+
+    template <typename K, typename R, typename F>
+    static bool dispatch_search(std::uint8_t* start, // Start address of the scan range
+                                std::uint8_t* end,   // End address of the scan range (exclusive)
+                                const K& keyword,    // Pattern: hex string or pre-parsed vector/span<uint16_t>
+                                std::size_t index,   // One-based index: which match to use
+                                std::size_t offset,  // Byte offset from the match start
+                                std::size_t size,    // match_constant only: 1/2/4/8
+                                match_type type,     // match_constant / match_imm / match_address
+                                match_mode mode,     // auto_select / scalar / sse2 / sse41 / avx2 / avx512
+                                R& address,          // Output: result value or address
+                                F&& filter           // Per-match callback
+    )
+    {
+        std::vector<std::uint16_t> buffer;
+        {
+            if (pattern_traits<std::remove_cvref_t<K>>::resolve(keyword, buffer)) {
+                return true;
+            }
+        }
+
+        if (mode == match_mode::auto_select) {
+            mode = detect_best_mode();
+        }
+
+        auto dispatch = [&]<typename T>(std::type_identity<T>) -> bool
+        {
+            return scanner<T>::search_pattern(start, end, buffer, index, offset, size,
+                                              type, address, std::forward<F>(filter));
+        };
+
+        switch (mode)
+        {
+            case match_mode::scalar: return dispatch(std::type_identity<scalar>{});
+            case match_mode::sse2:   return dispatch(std::type_identity<sse2>{});
+            case match_mode::sse41:  return dispatch(std::type_identity<sse41>{});
+            case match_mode::avx2:   return dispatch(std::type_identity<avx2>{});
+#if HEXMATCH_HAS_AVX512
+            case match_mode::avx512: return dispatch(std::type_identity<avx512>{});
+#endif
+            default: break;
+        }
+
+        return true;
+    }
 }
 
 template <typename T = std::uint8_t*>
@@ -1714,68 +1747,6 @@ static inline V resolve_result(const std::uint8_t* pos, const as_relative_value<
     return details::resolve_relative_value(pos, spec);
 }
 
-template <typename T, typename K, typename R, typename F>
-static bool search_pattern_simd(std::uint8_t* start, // Start address of the scan range
-                                std::uint8_t* end,   // End address of the scan range (exclusive)
-                                const K& keyword,    // Pattern: hex string (e.g. "48 8B ?? 5?") or pre-parsed std::vector<std::uint16_t>
-                                std::size_t index,   // One-based index: which match to use when the pattern occurs multiple times
-                                std::size_t offset,  // Byte offset from the match start; result is computed at (match + offset)
-                                std::size_t size,    // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
-                                match_type type,     // How to interpret the match: constant value / rel32 call-jmp target / raw address
-                                R& address,          // Output: the resulting value or address (pointer or integer type)
-                                F&& filter           // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searching
-)
-{
-    std::vector<std::uint16_t> buffer;
-    {
-        if (details::pattern_traits<std::remove_cvref_t<K>>::resolve(keyword, buffer)) {
-            return true;
-        }
-    }
-
-    return details::scanner<T>::search_pattern(start, end,
-                                               buffer,
-                                               index, offset, size, type, address,
-                                               std::forward<F>(filter));
-}
-
-template <typename K, typename R, typename F>
-static bool search_pattern_simd(std::uint8_t* start, // Start address of the scan range
-                                std::uint8_t* end,   // End address of the scan range (exclusive)
-                                const K& keyword,    // Pattern: hex string (e.g. "48 8B ?? 5?") or pre-parsed std::vector<std::uint16_t>
-                                std::size_t index,   // One-based index: which match to use when the pattern occurs multiple times
-                                std::size_t offset,  // Byte offset from the match start; result is computed at (match + offset)
-                                std::size_t size,    // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
-                                match_type type,     // How to interpret the match: constant value / rel32 call-jmp target / raw address
-                                match_mode mode,     // Instruction set used for scanning: scalar / sse2 / sse41 / avx2
-                                R& address,          // Output: the resulting value or address (pointer or integer type)
-                                F&& filter           // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searching
-)
-{
-    if (mode == match_mode::auto_select) {
-        mode = details::detect_best_mode();
-    }
-
-    switch (mode)
-    {
-        case match_mode::scalar:
-            return search_pattern_simd<details::scalar>(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-        case match_mode::sse2:
-            return search_pattern_simd<details::sse2>(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-        case match_mode::sse41:
-            return search_pattern_simd<details::sse41>(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-        case match_mode::avx2:
-            return search_pattern_simd<details::avx2>(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-#if HEXMATCH_HAS_AVX512
-        case match_mode::avx512:
-            return search_pattern_simd<details::avx512>(start, end, keyword, index, offset, size, type, address, std::forward<F>(filter));
-#endif
-        default: break;
-    }
-
-    return true;
-}
-
 template <typename T, typename K = std::string_view, typename R = void*, typename F = details::filter_default>
     requires details::is_addr_v<T>
 static bool search_pattern(T start,                                   // Start address of the scan range
@@ -1790,10 +1761,10 @@ static bool search_pattern(T start,                                   // Start a
                            match_mode mode = match_mode::auto_select  // Instruction set selection (defaults to runtime best)
 )
 {
-    return search_pattern_simd(details::to_byte_ptr(start),
-                               details::to_byte_ptr(end),
-                               keyword, index, offset, size, type,
-                               mode, address, std::forward<F>(filter));
+    return details::dispatch_search(details::to_byte_ptr(start),
+                                    details::to_byte_ptr(end),
+                                    keyword, index, offset, size, type,
+                                    mode, address, std::forward<F>(filter));
 }
 
 template <typename V, typename K = std::string_view, typename R = void*, typename F = details::filter_default>
@@ -1810,25 +1781,25 @@ static bool search_pattern(V&& range,                                 // Contigu
 )
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern_simd(bytes.data(), bytes.data() + bytes.size(), keyword, index, offset, size, type,
-                               mode, address, std::forward<F>(filter));
+    return details::dispatch_search(bytes.data(), bytes.data() + bytes.size(), keyword, index, offset, size, type,
+                                    mode, address, std::forward<F>(filter));
 }
 
 template <typename T, typename K = std::string_view, typename F = details::filter_default>
     requires (details::is_addr_v<T> && !details::is_result_spec_v<K>)
 static T search_pattern(T first,                                    // Start address/pointer of the scan range
                         T last,                                     // End address/pointer of the scan range (exclusive)
-                        const K& pattern,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
+                        const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                         std::size_t index = 1,                      // One-based match index (0 = let filter decide)
                         match_mode mode = match_mode::auto_select,  // Instruction set selection (defaults to runtime best)
                         F&& filter = details::filter_default{}      // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
     std::uint8_t* found = nullptr;
-    if (search_pattern_simd(details::to_byte_ptr(first),
-                            details::to_byte_ptr(last),
-                            pattern, index, 0, 0, match_address,
-                            mode, found, std::forward<F>(filter))) {
+    if (details::dispatch_search(details::to_byte_ptr(first),
+                                 details::to_byte_ptr(last),
+                                 keyword, index, 0, 0, match_address,
+                                 mode, found, std::forward<F>(filter))) {
         return last;
     }
     return details::from_byte_ptr<T>(found);
@@ -1838,52 +1809,52 @@ template <typename T, typename K = std::string_view, typename F>
     requires (details::is_addr_v<T> && !details::is_result_spec_v<K>&& details::is_filter_v<F>)
 static T search_pattern(T first,                                    // Start address/pointer of the scan range
                         T last,                                     // End address/pointer of the scan range (exclusive)
-                        const K& pattern,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
+                        const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                         F&& filter,                                 // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                         std::size_t index = 0,                      // Defaults to index = 0 so filter controls termination
                         match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
-    return search_pattern(first, last, pattern, index, mode, std::forward<F>(filter));
+    return search_pattern(first, last, keyword, index, mode, std::forward<F>(filter));
 }
 
 template <typename V, typename K = std::string_view, typename F = details::filter_default>
     requires details::is_container_buffer_v<V>
 static auto search_pattern(V&& range,                               // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
-                           const K& pattern,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
+                           const K& keyword,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                            std::size_t index = 1,                   // One-based match index (0 = let filter decide)
                            match_mode mode = match_mode::auto_select, // Instruction set selection (defaults to runtime best)
                            F&& filter = details::filter_default{}   // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, index, mode, std::forward<F>(filter));
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), keyword, index, mode, std::forward<F>(filter));
 }
 
 template <typename V, typename K = std::string_view, typename F>
     requires (details::is_container_buffer_v<V>&& details::is_filter_v<F>)
 static auto search_pattern(V&& range,                               // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
-                           const K& pattern,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
+                           const K& keyword,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                            F&& filter,                              // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                            std::size_t index = 0,                   // Defaults to index = 0 so filter controls termination
                            match_mode mode = match_mode::auto_select // Instruction set selection (defaults to runtime best)
 )
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, index, mode, std::forward<F>(filter));
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), keyword, index, mode, std::forward<F>(filter));
 }
 
 template <typename T, typename K = std::string_view, typename S>
     requires (details::is_addr_v<T>&& details::is_result_spec_v<S>)
 static auto search_pattern(T first,
                            T last,
-                           const K& pattern,
+                           const K& keyword,
                            const S& spec,
                            std::size_t index = 1,
                            match_mode mode = match_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
-    const auto hit = search_pattern(first, last, pattern, index, mode);
+    const auto hit = search_pattern(first, last, keyword, index, mode);
     if (hit == last) {
         return {};
     }
@@ -1894,14 +1865,14 @@ static auto search_pattern(T first,
 template <typename V, typename K = std::string_view, typename S>
     requires (details::is_container_buffer_v<V>&& details::is_result_spec_v<S>)
 static auto search_pattern(V&& range,
-                           const K& pattern,
+                           const K& keyword,
                            const S& spec,
                            std::size_t index = 1,
                            match_mode mode = match_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, spec, index, mode);
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), keyword, spec, index, mode);
 }
 
 #if defined(_MSC_VER)

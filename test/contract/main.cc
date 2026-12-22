@@ -248,7 +248,7 @@ int main()
     }
 
     // -------------------------------------------------------------------------
-    print_section("3. Low-level search_pattern_simd<T> & All Available ISAs");
+    print_section("3. Pre-parsed Patterns & All Available ISAs");
     // -------------------------------------------------------------------------
     {
         std::vector<std::uint16_t> pre;
@@ -256,15 +256,15 @@ int main()
         std::span<const std::uint16_t> pre_span(pre);
 
         void* p_scalar = nullptr;
-        check("search_pattern_simd<scalar> (pre-parsed)",
-              !search_pattern_simd<details::scalar>(begin, end, pre, 1, 0, 0,
-                                                    match_address, p_scalar, details::filter_default{}) &&
+        check("pre-parsed vector (scalar)",
+              !search_pattern(begin, end, pre, 1, 0, 0,
+                              match_address, p_scalar, details::filter_default{}, match_mode::scalar) &&
               p_scalar == begin + TestFixture::kNearEnd);
 
         void* p_sse2 = nullptr;
-        check("search_pattern_simd<sse2> (std::span)",
-              !search_pattern_simd<details::sse2>(begin, end, pre_span, 1, 0, 0,
-                                                  match_address, p_sse2, nullptr) &&
+        check("pre-parsed std::span (sse2)",
+              !search_pattern(begin, end, pre_span, 1, 0, 0,
+                              match_address, p_sse2, nullptr, match_mode::sse2) &&
               p_sse2 == p_scalar);
 
         auto verify_mode = [&](match_mode m) {

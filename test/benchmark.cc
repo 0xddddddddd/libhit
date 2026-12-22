@@ -54,10 +54,24 @@ namespace
     }
 } // namespace
 
-template <typename T>
+static bool is_mode_supported(match_mode mode) noexcept
+{
+    switch (mode) {
+        case match_mode::scalar: return true;
+        case match_mode::sse2:   return details::cpu_ok<details::sse2>();
+        case match_mode::sse41:  return details::cpu_ok<details::sse41>();
+        case match_mode::avx2:   return details::cpu_ok<details::avx2>();
+#if HEXMATCH_HAS_AVX512
+        case match_mode::avx512: return details::cpu_ok<details::avx512>();
+#endif
+        default:                 return true;
+    }
+}
+
+template <match_mode Mode>
 static void BM_ours(benchmark::State& state)
 {
-    if (!details::cpu_ok<T>()) {
+    if (!is_mode_supported(Mode)) {
         state.SkipWithError("CPU does not support this instruction set");
         return;
     }
@@ -74,28 +88,23 @@ static void BM_ours(benchmark::State& state)
 
     // Correctness check runs before the timed loop
     {
-        void* addr = nullptr;
-        bool failed = search_pattern_simd<T>(begin, end, pattern, 1, 0, 0,
-                                             match_address, addr, details::filter_default{});
-        if (failed || addr != begin + f.hit_pos) {
+        auto* addr = search_pattern(begin, end, pattern, 1, Mode);
+        if (addr != begin + f.hit_pos) {
             state.SkipWithError("ours: wrong result");
             return;
         }
     }
 
     for (auto _ : state) {
-        void* addr = nullptr;
-        bool failed = search_pattern_simd<T>(begin, end, pattern, 1, 0, 0,
-                                             match_address, addr, details::filter_default{});
+        auto* addr = search_pattern(begin, end, pattern, 1, Mode);
         benchmark::DoNotOptimize(addr);
-        benchmark::DoNotOptimize(failed);
     }
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
 }
 
-BENCHMARK_TEMPLATE(BM_ours, details::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_ours, details::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_ours, details::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_ours, details::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, match_mode::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, match_mode::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, match_mode::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, match_mode::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 
 BENCHMARK_MAIN();

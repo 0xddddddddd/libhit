@@ -71,9 +71,9 @@ libhit_set_directory_targets_folder("${LIBHIT_BENCHMARK_SOURCE_DIR}" "third-part
 add_library(libhit INTERFACE)
 target_include_directories(libhit INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
-#if(NOT MSVC)
-#    target_compile_options(libhit INTERFACE -march=native)
-#endif()
+if(NOT MSVC)
+    target_compile_options(libhit INTERFACE -march=native)
+endif()
 
 add_subdirectory(src/small)
 add_subdirectory(src/small_file)

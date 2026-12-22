@@ -1,4 +1,6 @@
-﻿#define Py_LIMITED_API 0x030B0000 // Py_buffer requires 3.11+ Limited API
+﻿#ifndef Py_LIMITED_API
+#   define Py_LIMITED_API 0x030B0000 // Py_buffer requires 3.11+ Limited API
+#endif
 // Windows Python doesn't ship python3xx_d.lib, so drop _DEBUG just for Python.h.
 #if defined(_DEBUG)
 #   undef _DEBUG

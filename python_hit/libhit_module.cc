@@ -745,7 +745,8 @@ namespace
         PyModuleDef_HEAD_INIT,
         "libhit",
         "fast hex pattern matcher (simd tail-safe, bounds-checked resolvers, gil released on scans).\n"
-        "github: https://github.com/0xddddddddd/libhit\n\n"
+        "github: https://github.com/0xddddddddd/libhit\n"
+        "platforms: windows (x86/x64), linux (x86_64); other platforms coming later.\n\n"
         "notes:\n"
         "  - zero-copy reads via buffer protocol; caller must ensure the scan region\n"
         "    is valid, readable, and not freed/resized during the call.\n"

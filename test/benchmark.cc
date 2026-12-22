@@ -93,9 +93,9 @@ static void BM_ours(benchmark::State& state)
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
 }
 
-//BENCHMARK_TEMPLATE(BM_ours, details::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, details::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 BENCHMARK_TEMPLATE(BM_ours, details::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-//BENCHMARK_TEMPLATE(BM_ours, details::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-//BENCHMARK_TEMPLATE(BM_ours, details::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, details::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, details::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 
 BENCHMARK_MAIN();

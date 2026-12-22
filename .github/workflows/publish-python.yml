@@ -23,7 +23,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2
+        uses: pypa/cibuildwheel@v4.4.0
         env:
           # abi3 wheel built on cp311 works across Python 3.11+
           CIBW_BUILD: "cp311-*"

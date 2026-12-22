@@ -388,18 +388,59 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 
 > 以上为已测量数据，不是跨平台性能保证。测试代码中的缓冲区大小应与对应数据集一致；运行不同数据集时请记录所用代码版本和配置。
 
+## Python 模块
+
+- **PyPI**：https://pypi.org/project/libhit/
+- **支持平台**：Windows（`x86` / `x64`）、Linux（`x86_64`），Python 3.11+（`cp311-abi3`）；其他平台后续逐渐支持。
+- **实现方式**：纯官方 Python C API（零第三方绑定依赖），支持零拷贝 `bytes` / `bytearray` / `memoryview` / `mmap`、SIMD 尾区自动回退 `scalar`、无回调扫描自动释放 GIL、Windows MSVC SEH 异常兜底与全量越界检查 `resolve_*`。
+
+### 安装
+
+```sh
+pip install libhit
+```
+
+### 最小示例
+
+```python
+import libhit
+
+data = b"\x90" * 32 + b"\xE8\xFB\x00\x00\x00\x48\x85\xC0" + b"\x90" * 256
+
+pat = libhit.compile("E8 ?? ?? ?? ?? 48 85 C0")
+pos = libhit.find(data, pat)                   # int | None
+all_hits = libhit.find_all(data, pat)          # list[int]
+target = libhit.resolve_relative(data, pos)    # 相对跳转/调用目标
+opcode = libhit.resolve_value(data, pos, "u8") # 按类型读取数值
+```
+
+完整 Python API 说明见 [python_hit/README.md](python_hit/README.md)。
+
 ## 目录结构
 
 ```text
-include/hex_match.hpp       核心 header-only 实现
-src/small/                  内置数据示例
-src/small_file/             文件搜索示例
-src/small_filter/           回调过滤示例
-src/small_process/          进程内存示例（仅 Windows MSVC）
-test/contract/main.cc       完整接口契约与可用性测试
-test/benchmark.cc           Google Benchmark 基准程序
-test/random/random.cc       安全单元测试
-third-party/benchmark/      Google Benchmark 子模块
+.github/workflows/publish-python.yml  GitHub Actions 自动构建并发布 PyPI（abi3 wheel）
+include/hex_match.hpp                 核心 header-only 实现
+python_hit/                           Python C API 扩展模块
+  CMakeLists.txt                      Python 扩展 CMake 构建脚本（USE_SABI 3.11）
+  libhit_module.cc                    模块实现（零拷贝、尾区安全、Windows SEH 兜底）
+  README.md                           PyPI 展示用 Python 文档
+src/
+  small/                              内置数据示例
+  small_file/                         文件搜索示例
+  small_filter/                       回调过滤示例
+  small_single_byte/                  单字节搜索示例
+  small_process/                      进程内存示例（仅 Windows MSVC）
+test/
+  contract/main.cc                    完整接口契约与可用性测试
+  random/random.cc                    随机安全单元测试
+  benchmark.cc                        Google Benchmark 基准程序
+vsprojects/                           Visual Studio 工程文件
+third-party/benchmark/                Google Benchmark 子模块
+CMakeLists.txt                        根 CMake 配置
+CMakePresets.json                     CMake 预设
+libhit.slnx                           Visual Studio 解决方案
+pyproject.toml                        Python 打包配置（scikit-build-core）
 ```
 
 ## 注意事项

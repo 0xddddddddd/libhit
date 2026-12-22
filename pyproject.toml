@@ -1,0 +1,33 @@
+[build-system]
+requires = ["scikit-build-core>=0.10"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "libhit"
+version = "1.0.0"
+description = "Fast C++20 SIMD hex pattern matching library"
+requires-python = ">=3.11"
+
+[tool.scikit-build]
+cmake.build-type = "Release"
+cmake.args = [
+    "-DLIBHIT_BUILD_PYTHON=ON",
+    "-DLIBHIT_BUILD_TESTS=OFF",
+    "-DLIBHIT_MARCH_NATIVE=OFF",
+]
+wheel.py-api = "cp311"
+install.components = ["Unspecified"]
+sdist.exclude = [
+    "third-party/**",
+    "vsprojects/**",
+    "projects/**",
+    "src/**",
+    "test/**",
+    "Debug/**",
+    "Release/**",
+    "x64/**",
+    "*.obj",
+    "*.slnx",
+    ".claude/**",
+    "CMakePresets.json",
+]

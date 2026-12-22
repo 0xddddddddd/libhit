@@ -4,9 +4,28 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "libhit"
-version = "1.0.0"
+version = "1.0.1"
 description = "Fast C++20 SIMD hex pattern matching library"
+readme = "python_hit/README.md"
+license = { file = "LICENSE.txt" }
 requires-python = ">=3.11"
+keywords = ["hex", "pattern", "signature", "simd", "scanner", "memory"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: C++",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+]
+
+[project.urls]
+Homepage = "https://github.com/0xddddddddd/libhit"
+Repository = "https://github.com/0xddddddddd/libhit"
+Issues = "https://github.com/0xddddddddd/libhit/issues"
 
 [tool.scikit-build]
 cmake.build-type = "Release"

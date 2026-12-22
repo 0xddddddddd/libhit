@@ -14,5 +14,6 @@
   </Folder>
   <Project Path="vsprojects/benchmark.vcxproj" Id="89a3a206-7b08-4a63-862f-50c350a89836" />
   <Project Path="vsprojects/contract/contract.vcxproj" Id="9e4b7f21-8c3a-4d56-b2e0-7a1c5d8f3e42" />
+  <Project Path="vsprojects/python_hit/python_hit.vcxproj" Id="3a0d5679-9e31-4650-97cc-7ba26b8eb577" />
   <Project Path="vsprojects/random/random.vcxproj" Id="c19a844c-3248-46c4-9684-f689da5614ff" />
 </Solution>

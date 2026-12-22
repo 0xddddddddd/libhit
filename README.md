@@ -66,8 +66,7 @@ search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nt
 | 一步解析结果 | `search_pattern(first, last \| range, pattern, spec, [index=1], [mode=auto_select])` | 由 `spec` 决定 | 未命中返回默认值（`nullptr` / `0` / 空 `span` / 空 `string_view`） |
 | 独立结果解析 | `resolve_result(pos, spec)` | 由 `spec` 决定 | 将命中地址按 `as_*` 规范转换为目标地址、值、偏移、字节段或字符串 |
 | 旧版兼容接口 | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])` | `bool` | 兼容 8/9/10 参数：`false` = 命中，`true` = 未命中或参数无效 |
-| 底层 SIMD 入口 | `search_pattern_simd<ISA>(...)` / `search_pattern_simd(..., mode, ...)` | `bool` | `ISA` 为 `details::{scalar,sse2,sse41,avx2,avx512}`；`false` = 命中 |
-| 模式预解析 | `hexdigit_to_xdigit(sv, out_vec)` | `bool` | 解析一次后可复用 `vector<uint16_t>` 或 `span<const uint16_t>`；`false` = 成功 |
+| 模式预解析 | `parser_pattern(sv, out_vec)` | `bool` | 解析一次后可复用 `vector<uint16_t>` 或 `span<const uint16_t>`；`false` = 成功 |
 
 ### 2. 结果规范（`as_*`）
 
@@ -116,7 +115,7 @@ rip_v  = search_pattern(buf, "8B 05 ?? ?? ?? ??", as_relative_value<std::uint32_
 
 // 5) 预解析模式复用
 std::vector<std::uint16_t> compiled;
-if (!hexdigit_to_xdigit("55 48 8B EC ?? ?? 57", compiled)) {
+if (!parser_pattern("55 48 8B EC ?? ?? 57", compiled)) {
     p = search_pattern(buf, compiled);
 }
 
@@ -406,6 +405,6 @@ third-party/benchmark/      Google Benchmark 子模块
 ## 注意事项
 
 - 只搜索调用者有权访问且已映射为可读的内存区间；不要将无效指针或不连续内存区间传入搜索接口。
-- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 或 `search_pattern_simd<T>` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
+- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
 - `match_constant` 和 `match_imm` 会根据偏移读取或计算地址，调用方必须确保相关字节有效且在允许访问的范围内。
 - Benchmark 是性能测试程序，不是单元测试；运行前请考虑其初始化和计算时间。

@@ -189,11 +189,11 @@ int main()
               << "  Best ISA   : match_mode::" << mode_name(details::detect_best_mode()) << "\n";
 
     // -------------------------------------------------------------------------
-    print_section("1. Pattern Parsing (hexdigit_to_xdigit)");
+    print_section("1. Pattern Parsing (parser_pattern)");
     // -------------------------------------------------------------------------
     {
         std::vector<std::uint16_t> words;
-        const bool ok_parse = !hexdigit_to_xdigit("48\t8B\n??  5? ?9 ? F", words);
+        const bool ok_parse = !parser_pattern("48\t8B\n??  5? ?9 ? F", words);
         check("parse mixed whitespace & wildcards", ok_parse && words.size() == 7,
               "tokens=" + std::to_string(words.size()));
         check("exact/mask encoding check",
@@ -206,9 +206,9 @@ int main()
               words[6] == 0xFF0F);
 
         std::vector<std::uint16_t> bad;
-        check("empty pattern rejected (returns true)", hexdigit_to_xdigit("", bad));
-        check("invalid hex token rejected", hexdigit_to_xdigit("48 ZZ", bad));
-        check("overlong token rejected", hexdigit_to_xdigit("48 123", bad));
+        check("empty pattern rejected (returns true)", parser_pattern("", bad));
+        check("invalid hex token rejected", parser_pattern("48 ZZ", bad));
+        check("overlong token rejected", parser_pattern("48 123", bad));
     }
 
     // -------------------------------------------------------------------------
@@ -248,23 +248,23 @@ int main()
     }
 
     // -------------------------------------------------------------------------
-    print_section("3. Low-level search_pattern_simd<T> & All Available ISAs");
+    print_section("3. Pre-parsed Patterns & All Available ISAs");
     // -------------------------------------------------------------------------
     {
         std::vector<std::uint16_t> pre;
-        hexdigit_to_xdigit("48 89 5C 24 08", pre);
+        parser_pattern("48 89 5C 24 08", pre);
         std::span<const std::uint16_t> pre_span(pre);
 
         void* p_scalar = nullptr;
-        check("search_pattern_simd<scalar> (pre-parsed)",
-              !search_pattern_simd<details::scalar>(begin, end, pre, 1, 0, 0,
-                                                    match_address, p_scalar, details::filter_default{}) &&
+        check("pre-parsed vector (scalar)",
+              !search_pattern(begin, end, pre, 1, 0, 0,
+                              match_address, p_scalar, details::filter_default{}, match_mode::scalar) &&
               p_scalar == begin + TestFixture::kNearEnd);
 
         void* p_sse2 = nullptr;
-        check("search_pattern_simd<sse2> (std::span)",
-              !search_pattern_simd<details::sse2>(begin, end, pre_span, 1, 0, 0,
-                                                  match_address, p_sse2, nullptr) &&
+        check("pre-parsed std::span (sse2)",
+              !search_pattern(begin, end, pre_span, 1, 0, 0,
+                              match_address, p_sse2, nullptr, match_mode::sse2) &&
               p_sse2 == p_scalar);
 
         auto verify_mode = [&](match_mode m) {

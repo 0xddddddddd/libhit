@@ -30,9 +30,15 @@ namespace
             case match_mode::auto_select:
             case match_mode::scalar:
             case match_mode::sse2:
+                return true;
+#if HEXMATCH_HAS_SSE41
             case match_mode::sse41:
+                return true;
+#endif
+#if HEXMATCH_HAS_AVX2
             case match_mode::avx2:
                 return true;
+#endif
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512:
                 return true;
@@ -47,8 +53,12 @@ namespace
         switch (effective_mode(mode)) {
             case match_mode::scalar: return true;
             case match_mode::sse2:   return details::cpu_ok<details::sse2>();
+#if HEXMATCH_HAS_SSE41
             case match_mode::sse41:  return details::cpu_ok<details::sse41>();
+#endif
+#if HEXMATCH_HAS_AVX2
             case match_mode::avx2:   return details::cpu_ok<details::avx2>();
+#endif
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512: return details::cpu_ok<details::avx512>();
 #endif
@@ -779,8 +789,12 @@ PyMODINIT_FUNC PyInit_libhit(void)
     PyModule_AddIntConstant(m, "auto", static_cast<long>(match_mode::auto_select));
     PyModule_AddIntConstant(m, "scalar", static_cast<long>(match_mode::scalar));
     PyModule_AddIntConstant(m, "sse2", static_cast<long>(match_mode::sse2));
+#if HEXMATCH_HAS_SSE41
     PyModule_AddIntConstant(m, "sse41", static_cast<long>(match_mode::sse41));
+#endif
+#if HEXMATCH_HAS_AVX2
     PyModule_AddIntConstant(m, "avx2", static_cast<long>(match_mode::avx2));
+#endif
 #if HEXMATCH_HAS_AVX512
     PyModule_AddIntConstant(m, "avx512", static_cast<long>(match_mode::avx512));
 #endif

@@ -211,6 +211,18 @@
 #   define HEXMATCH_NOINLINE
 #endif
 
+#if defined(_MSC_VER) || defined(__SSE4_1__)
+#   define HEXMATCH_HAS_SSE41 1
+#else
+#   define HEXMATCH_HAS_SSE41 0
+#endif
+
+#if defined(_MSC_VER) || defined(__AVX2__)
+#   define HEXMATCH_HAS_AVX2 1
+#else
+#   define HEXMATCH_HAS_AVX2 0
+#endif
+
 #if defined(_MSC_VER) || (defined(__AVX512F__) && defined(__AVX512BW__))
 #   define HEXMATCH_HAS_AVX512 1
 #else
@@ -676,8 +688,12 @@ namespace details
 #if HEXMATCH_HAS_AVX512
             if (cpu_ok<avx512>()) return match_mode::avx512;
 #endif
-            if (cpu_ok<avx2>())  return match_mode::avx2;
-            if (cpu_ok<sse41>()) return match_mode::sse41;
+#if HEXMATCH_HAS_AVX2
+            if (cpu_ok<avx2>())   return match_mode::avx2;
+#endif
+#if HEXMATCH_HAS_SSE41
+            if (cpu_ok<sse41>())  return match_mode::sse41;
+#endif
             if (cpu_ok<sse2>())  return match_mode::sse2;
             return match_mode::scalar;
         }();
@@ -1061,6 +1077,7 @@ namespace details
         }
     };
 
+#if HEXMATCH_HAS_SSE41
     template <> struct simd_traits<sse41> : simd_traits<sse2>
     {
         static inline bool match(type mem, type pat, type mask) noexcept
@@ -1068,7 +1085,9 @@ namespace details
             return _mm_testz_si128(_mm_xor_si128(mem, pat), mask) != 0;
         }
     };
+#endif
 
+#if HEXMATCH_HAS_AVX2
     template <> struct simd_traits<avx2>
     {
         using type = __m256i;
@@ -1101,6 +1120,7 @@ namespace details
             return _mm256_testz_si256(_mm256_xor_si256(mem, pat), mask) != 0;
         }
     };
+#endif
 
 #if HEXMATCH_HAS_AVX512
     template <> struct simd_traits<avx512>
@@ -1411,8 +1431,11 @@ namespace details
     };
 
     template <> struct scan_traits<sse2> : scan_traits_sse<sse2> {};
+#if HEXMATCH_HAS_SSE41
     template <> struct scan_traits<sse41> : scan_traits_sse<sse41> {};
+#endif
 
+#if HEXMATCH_HAS_AVX2
     // AVX2 (4 x 32B = 128B)
     template <>
     struct scan_traits<avx2>
@@ -1463,6 +1486,7 @@ namespace details
             return lo | (hi << 32);
         }
     };
+#endif
 
 #if HEXMATCH_HAS_AVX512
     // AVX-512 (4 x 64B = 256B)
@@ -1696,8 +1720,12 @@ namespace details
         {
             case match_mode::scalar: return dispatch(std::type_identity<scalar>{});
             case match_mode::sse2:   return dispatch(std::type_identity<sse2>{});
+#if HEXMATCH_HAS_SSE41
             case match_mode::sse41:  return dispatch(std::type_identity<sse41>{});
+#endif
+#if HEXMATCH_HAS_AVX2
             case match_mode::avx2:   return dispatch(std::type_identity<avx2>{});
+#endif
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512: return dispatch(std::type_identity<avx512>{});
 #endif

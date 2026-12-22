@@ -3,6 +3,10 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Folder Name="/e/">
+    <Project Path="vsprojects/e/e_libhit_fne/e_libhit_fne.vcxproj" />
+    <Project Path="vsprojects/e/e_libhit_static/e_libhit_static.vcxproj" Id="feb48885-3b8d-4649-9eb3-ccd820623a95" />
+  </Folder>
   <Folder Name="/example/">
     <Project Path="vsprojects/small/small.vcxproj" Id="44ab0411-3eba-4e33-8ac9-5d7d7bb113a0" />
     <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />

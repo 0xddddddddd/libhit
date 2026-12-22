@@ -23,12 +23,14 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Build wheels
-        uses: pypa/cibuildwheel@v2.22
+        uses: pypa/cibuildwheel@v2
         env:
           # abi3 wheel built on cp311 works across Python 3.11+
           CIBW_BUILD: "cp311-*"
           CIBW_ARCHS_WINDOWS: ${{ matrix.archs }}
           CIBW_ARCHS_LINUX: ${{ matrix.archs }}
+          # Always pull latest manylinux_2_28 image (latest gcc-toolset with broad glibc 2.28 compatibility)
+          CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:latest
           CIBW_TEST_COMMAND: python -c "import libhit; assert libhit.find(b'\x90'*16 + b'\x48\x8b\x05' + b'\x90'*16, '48 8b 05') == 16"
 
       - uses: actions/upload-artifact@v4

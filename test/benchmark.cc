@@ -67,7 +67,7 @@ static void BM_ours(benchmark::State& state)
     std::uint8_t* end = begin + f.buf.size();
 
     std::vector<std::uint16_t> pattern;
-    if (hexdigit_to_xdigit(kPatternStr, pattern)) {
+    if (parser_pattern(kPatternStr, pattern)) {
         state.SkipWithError("ours: pattern parse failed");
         return;
     }

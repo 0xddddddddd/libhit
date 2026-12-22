@@ -189,11 +189,11 @@ int main()
               << "  Best ISA   : match_mode::" << mode_name(details::detect_best_mode()) << "\n";
 
     // -------------------------------------------------------------------------
-    print_section("1. Pattern Parsing (hexdigit_to_xdigit)");
+    print_section("1. Pattern Parsing (parser_pattern)");
     // -------------------------------------------------------------------------
     {
         std::vector<std::uint16_t> words;
-        const bool ok_parse = !hexdigit_to_xdigit("48\t8B\n??  5? ?9 ? F", words);
+        const bool ok_parse = !parser_pattern("48\t8B\n??  5? ?9 ? F", words);
         check("parse mixed whitespace & wildcards", ok_parse && words.size() == 7,
               "tokens=" + std::to_string(words.size()));
         check("exact/mask encoding check",
@@ -206,9 +206,9 @@ int main()
               words[6] == 0xFF0F);
 
         std::vector<std::uint16_t> bad;
-        check("empty pattern rejected (returns true)", hexdigit_to_xdigit("", bad));
-        check("invalid hex token rejected", hexdigit_to_xdigit("48 ZZ", bad));
-        check("overlong token rejected", hexdigit_to_xdigit("48 123", bad));
+        check("empty pattern rejected (returns true)", parser_pattern("", bad));
+        check("invalid hex token rejected", parser_pattern("48 ZZ", bad));
+        check("overlong token rejected", parser_pattern("48 123", bad));
     }
 
     // -------------------------------------------------------------------------
@@ -252,7 +252,7 @@ int main()
     // -------------------------------------------------------------------------
     {
         std::vector<std::uint16_t> pre;
-        hexdigit_to_xdigit("48 89 5C 24 08", pre);
+        parser_pattern("48 89 5C 24 08", pre);
         std::span<const std::uint16_t> pre_span(pre);
 
         void* p_scalar = nullptr;

@@ -52,7 +52,7 @@
 *         (size must be 1, 2, 4, or 8) and [match + offset, match + offset + 5)
 *         is readable for match_imm (reads int32_t rel32 at match + offset + 1).
 *      4. Inverted return convention (DO NOT MISREAD):
-*         hexdigit_to_xdigit() and ALL search_pattern*() functions return:
+*         parser_pattern() and ALL search_pattern*() functions return:
 *           false -> SUCCESS (valid signature / match found)
 *           true  -> FAILURE (invalid or empty signature / no anchor / not found)
 *         Always check `if (!search_pattern_avx2(...))` for a hit, NOT `if (...)`.
@@ -72,7 +72,7 @@
 *
 * Public API reference:
 *
-*      hexdigit_to_xdigit(const std::string_view& data,
+*      parser_pattern(const std::string_view& data,
 *                         std::vector<std::uint16_t>& buffer) -> bool
 *        Parses a hex signature (whitespace-separated tokens like "48 8B ?? 5?")
 *        into pattern words. Returns false on success, true on empty/invalid input.
@@ -135,7 +135,7 @@
 *
 *      // 4. Pre-parse once and scan repeatedly with search_pattern_simd:
 *      std::vector<std::uint16_t> pattern;
-*      if (!hexdigit_to_xdigit("55 48 8B EC ?? ?? 57", pattern)) {
+*      if (!parser_pattern("55 48 8B EC ?? ?? 57", pattern)) {
 *          void* hit = nullptr;
 *          if (!search_pattern_simd<details::sse2>(buf, end, pattern, 1, 0, 0,
 *                                                  match_address, hit, details::filter_default{})) {
@@ -383,7 +383,7 @@ struct as_string
 };
 
 template <typename Value, typename D = std::int32_t>
-    requires (std::is_trivially_copyable_v<Value> && std::is_integral_v<D>)
+    requires (std::is_trivially_copyable_v<Value>&& std::is_integral_v<D>)
 struct as_relative_value
 {
     std::ptrdiff_t offset = 0;
@@ -564,8 +564,8 @@ static inline bool remove_space(std::string& source)
 //   high byte = mask  (1 = compare, 0 = wildcard)
 //
 // Returns false on success, true if the signature is invalid.
-static bool hexdigit_to_xdigit(const std::string_view& data,
-                               std::vector<std::uint16_t>& buffer)
+static bool parser_pattern(const std::string_view& data,
+                           std::vector<std::uint16_t>& buffer)
 {
     // An empty signature is treated as valid and produces no output.
     if (data.empty()) {
@@ -967,7 +967,7 @@ namespace details
             }
 
             std::string_view sv(keyword);
-            if (sv.empty() || hexdigit_to_xdigit(sv, buffer)) {
+            if (sv.empty() || parser_pattern(sv, buffer)) {
                 return true;
             }
 
@@ -1835,7 +1835,7 @@ static T search_pattern(T first,                                    // Start add
 }
 
 template <typename T, typename K = std::string_view, typename F>
-    requires (details::is_addr_v<T> && !details::is_result_spec_v<K> && details::is_filter_v<F>)
+    requires (details::is_addr_v<T> && !details::is_result_spec_v<K>&& details::is_filter_v<F>)
 static T search_pattern(T first,                                    // Start address/pointer of the scan range
                         T last,                                     // End address/pointer of the scan range (exclusive)
                         const K& pattern,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>

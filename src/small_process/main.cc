@@ -123,7 +123,7 @@ int main(int argc, char* argv[])
     }
 
     std::vector<std::uint16_t> pattern;
-    if (hexdigit_to_xdigit(pattern_str, pattern)) {
+    if (parser_pattern(pattern_str, pattern)) {
         std::fprintf(stderr, "invalid pattern: %s\n", pattern_str);
         return 1;
     }

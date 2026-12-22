@@ -1146,10 +1146,10 @@ namespace details
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
-            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
-            if (bytes <= 2u * 1024 * 1024)   return 2048;  // L2
-            if (bytes <= 64u * 1024 * 1024)  return 8192;  // L3
-            return 4096;                                   // DRAM
+            if (bytes <= 64u * 1024)         return 2048;       // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;       // L2
+            if (bytes <= 64u * 1024 * 1024)  return 16384;      // L3
+            return 4096;                                        // DRAM
         }
 
         static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
@@ -1231,10 +1231,10 @@ namespace details
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
-            if (bytes <= 64u * 1024)         return 1024;  // L1 / small
-            if (bytes <= 2u * 1024 * 1024)   return 2048;  // L2
-            if (bytes <= 64u * 1024 * 1024)  return 8192;  // L3
-            return 4096;                                   // DRAM
+            if (bytes <= 64u * 1024)         return 2048;       // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;       // L2
+            if (bytes <= 64u * 1024 * 1024)  return 16384;      // L3
+            return 8192;                                        // DRAM
         }
 
         static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
@@ -1284,10 +1284,10 @@ namespace details
 
         static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
         {
-            if (bytes <= 64u * 1024)         return 1024;   // L1 / small
-            if (bytes <= 2u * 1024 * 1024)   return 4096;   // L2
-            if (bytes <= 64u * 1024 * 1024)  return 16384;  // L3
-            return 8192;                                    // DRAM
+            if (bytes <= 64u * 1024)         return 2048;       // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;       // L2
+            if (bytes <= 64u * 1024 * 1024)  return 16384;      // L3
+            return 8192;                                        // DRAM
         }
 
         static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept

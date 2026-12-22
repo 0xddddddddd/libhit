@@ -284,7 +284,7 @@
 #   define LONIBBLE(b)      ((std::uint8_t)(((std::uintptr_t)(b)) & 0x0f))
 #endif
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #   if defined(DEBUG) || defined(_DEBUG)
 #       pragma runtime_checks("", off)
 #       pragma optimize("gt", on)
@@ -1903,7 +1903,7 @@ static auto search_pattern(V&& range,
     return search_pattern(bytes.data(), bytes.data() + bytes.size(), keyword, spec, index, mode);
 }
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #   if defined(DEBUG) || defined(_DEBUG)
 #       pragma optimize("", on)
 #       pragma runtime_checks("", restore)

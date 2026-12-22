@@ -59,12 +59,16 @@ static bool is_mode_supported(match_mode mode) noexcept
     switch (mode) {
         case match_mode::scalar: return true;
         case match_mode::sse2:   return details::cpu_ok<details::sse2>();
+#if HEXMATCH_HAS_SSE41
         case match_mode::sse41:  return details::cpu_ok<details::sse41>();
+#endif
+#if HEXMATCH_HAS_AVX2
         case match_mode::avx2:   return details::cpu_ok<details::avx2>();
+#endif
 #if HEXMATCH_HAS_AVX512
         case match_mode::avx512: return details::cpu_ok<details::avx512>();
 #endif
-        default:                 return true;
+        default:                 return false;
     }
 }
 
@@ -104,7 +108,11 @@ static void BM_ours(benchmark::State& state)
 
 BENCHMARK_TEMPLATE(BM_ours, match_mode::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 BENCHMARK_TEMPLATE(BM_ours, match_mode::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+#if HEXMATCH_HAS_SSE41
 BENCHMARK_TEMPLATE(BM_ours, match_mode::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+#endif
+#if HEXMATCH_HAS_AVX2
 BENCHMARK_TEMPLATE(BM_ours, match_mode::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+#endif
 
 BENCHMARK_MAIN();

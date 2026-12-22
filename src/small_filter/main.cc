@@ -21,19 +21,20 @@ int main()
 
     std::vector<const void*> prt_pool;
     void* ret = nullptr;
-    search_pattern_sse2(contents.data(),
-                        contents.data() + contents.size(),
-                        "?? 7F CC ?1 A?",
-                        0,
-                        0,
-                        0,
-                        match_address,
-                        ret,
-                        [&] (const std::uint8_t* pos, std::size_t nth)
+    search_pattern(contents.data(),
+                   contents.data() + contents.size(),
+                   "?? 7F CC ?1 A?",
+                   0,
+                   0,
+                   0,
+                   match_address,
+                   ret,
+                   [&] (const std::uint8_t* pos, std::size_t nth)
     {
         prt_pool.push_back(reinterpret_cast<const void*>(pos));
         return false;
-    }
+    },
+                   match_mode::sse2
     );
 
     assert(!prt_pool.empty());

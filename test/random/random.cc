@@ -134,10 +134,11 @@ int main()
 
         const auto t0 = std::chrono::steady_clock::now();
 
-        const bool failed = search_pattern_sse2(v.buf.data(),
-                                                v.buf.data() + v.buf.size(),
-                                                v.pattern,
-                                                1, 0, 0, match_address, result);
+        const bool failed = search_pattern(v.buf,
+                                           v.pattern,
+                                           1, 0, 0, match_address, result,
+                                           details::filter_default{},
+                                           match_mode::sse2);
 
         const auto t1 = std::chrono::steady_clock::now();
 

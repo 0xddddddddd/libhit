@@ -268,7 +268,7 @@ int main()
               p_sse2 == p_scalar);
 
         auto verify_mode = [&](match_mode m) {
-            auto* hit = search_pattern(begin, end, pat_call, { .index = 2, .mode = m });
+            auto* hit = search_pattern(begin, end, pat_call, 2, m);
             return check(mode_name(m), hit == begin + TestFixture::kCallOff2, hex_offset_str(begin, hit));
         };
 
@@ -308,8 +308,7 @@ int main()
 
         check("miss returns last (const)", search_pattern(cbegin, cend, pat_miss) == cend);
 
-        const match_options opts{ .index = 2, .mode = match_mode::sse2 };
-        check("const match_options& lvalue", search_pattern(cbegin, cend, pat_call, opts) == cbegin + TestFixture::kCallOff2);
+        check("explicit index & mode", search_pattern(cbegin, cend, pat_call, 2, match_mode::sse2) == cbegin + TestFixture::kCallOff2);
     }
 
     // -------------------------------------------------------------------------
@@ -329,14 +328,14 @@ int main()
         check("2-arg lambda (stop on #2)", h_2arg == begin + TestFixture::kCallOff2);
 
         auto h_oc = search_pattern(begin, end, pat_call,
-                                   { .index = 0, .mode = match_mode::sse2 },
+                                   0, match_mode::sse2,
                                    [](const std::uint8_t*, std::size_t nth) { return nth == 2; });
-        check("options then callback", h_oc == begin + TestFixture::kCallOff2);
+        check("index/mode then callback", h_oc == begin + TestFixture::kCallOff2);
 
         auto h_co = search_pattern(begin, end, pat_call,
                                    [](const std::uint8_t*, std::size_t nth) { return nth == 2; },
-                                   { .index = 0, .mode = match_mode::sse2 });
-        check("callback then options", h_co == begin + TestFixture::kCallOff2);
+                                   0, match_mode::sse2);
+        check("callback then index/mode", h_co == begin + TestFixture::kCallOff2);
 
         static auto fn1 = +[](const std::uint8_t* p) -> bool { return p[0] == 0xE8; };
         static auto fn2 = +[](const std::uint8_t*, std::size_t nth) -> bool { return nth == 2; };
@@ -365,7 +364,7 @@ int main()
               }) == begin + TestFixture::kCallOff2);
 
         check("nullptr filter with index=2",
-              search_pattern(begin, end, pat_call, { .index = 2 }, nullptr) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, nullptr) == begin + TestFixture::kCallOff2);
     }
 
     // -------------------------------------------------------------------------
@@ -375,7 +374,7 @@ int main()
         std::vector<std::uint8_t> vec(fx.mem.begin(), fx.mem.end());
         const auto& cvec = vec;
         auto hv = search_pattern(vec, pat_call);
-        auto hcv = search_pattern(cvec, pat_call, { .index = 2, .mode = match_mode::sse2 });
+        auto hcv = search_pattern(cvec, pat_call, 2, match_mode::sse2);
         static_assert(std::is_same_v<decltype(hv), std::uint8_t*>);
         static_assert(std::is_same_v<decltype(hcv), std::uint8_t*>);
         check("std::vector<std::uint8_t>", hv == vec.data() + TestFixture::kCallOff1);
@@ -395,7 +394,7 @@ int main()
 
         // Nibble wildcard pattern over container
         check("nibble wildcard '5? ?9 A5 0F'",
-              search_pattern(fx.mem, "5? ?9 A5 0F", { .mode = match_mode::scalar }) == fx.mem.data() + TestFixture::kNibbleOff);
+              search_pattern(fx.mem, "5? ?9 A5 0F", 1, match_mode::scalar) == fx.mem.data() + TestFixture::kNibbleOff);
 
         // std::string & std::string_view buffer
         std::string str_buf(reinterpret_cast<const char*>(fx.mem.data()), fx.mem.size());

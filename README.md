@@ -45,10 +45,10 @@ auto* hit2 = search_pattern(vec, "E8 ?? ?? ?? ??");
 auto* target = search_pattern(buf, "E8 ?? ?? ?? ??", as_relative{});
 auto  imm64  = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offset = 2 });
 
-// 3. 回调与选项可按任意顺序传入
+// 3. 回调与默认参数（index / mode）
 search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nth) {
     return nth == 2; // 返回 true 停止搜索
-}, { .index = 0, .mode = match_mode::sse2 });
+}, 0, match_mode::sse2);
 ```
 
 匹配通配符时，只需更改模式，例如 `"48 8B ?? 5? ?9"`。结束地址不包含在搜索范围内，且 `start` 与 `end` 必须描述有效、可读的同一缓冲区区间。
@@ -61,9 +61,9 @@ search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nt
 
 | 接口 | 签名要点 | 返回值 | 说明 |
 | --- | --- | --- | --- |
-| STL 指针/整数区间 | `search_pattern(first, last, pattern, [options], [filter])` | `T`（保留类型与 `const`） | 未命中返回 `last`；`options` 与 `filter` 可任意顺序传入 |
-| STL 连续容器 | `search_pattern(range, pattern, [options], [filter])` | `std::uint8_t*` | 支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
-| 一步解析结果 | `search_pattern(first, last \| range, pattern, spec, [options])` | 由 `spec` 决定 | 未命中返回默认值（`nullptr` / `0` / 空 `span` / 空 `string_view`） |
+| STL 指针/整数区间 | `search_pattern(first, last, pattern, [index=1], [mode=auto_select], [filter])` | `T`（保留类型与 `const`） | 未命中返回 `last`；也可将 `filter` 放第 4 参（此时 `index` 默认 `0`） |
+| STL 连续容器 | `search_pattern(range, pattern, [index=1], [mode=auto_select], [filter])` | `std::uint8_t*` | 支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
+| 一步解析结果 | `search_pattern(first, last \| range, pattern, spec, [index=1], [mode=auto_select])` | 由 `spec` 决定 | 未命中返回默认值（`nullptr` / `0` / 空 `span` / 空 `string_view`） |
 | 独立结果解析 | `resolve_result(pos, spec)` | 由 `spec` 决定 | 将命中地址按 `as_*` 规范转换为目标地址、值、偏移、字节段或字符串 |
 | 旧版兼容接口 | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])` | `bool` | 兼容 8/9/10 参数：`false` = 命中，`true` = 未命中或参数无效 |
 | 底层 SIMD 入口 | `search_pattern_simd<ISA>(...)` / `search_pattern_simd(..., mode, ...)` | `bool` | `ISA` 为 `details::{scalar,sse2,sse41,avx2,avx512}`；`false` = 命中 |
@@ -81,12 +81,12 @@ search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nt
 | `as_string` | `{ offset = 0, max_len = 0 }` | `std::string_view` | 读取 `\0` 结尾字符串；`max_len > 0` 时最多扫描 `max_len` 字节 |
 | `as_relative_value<Value, Disp = int32_t>` | `{ offset = 0, disp_offset = 1, instr_size = 5 }` | `Value` | 先按 `as_relative` 算目标地址，再读取目标处的 `Value`（如 x64 RIP 相对访存） |
 
-### 3. `match_options` 与 `match_mode`
+### 3. 默认参数与 `match_mode`
 
-| 字段 / 枚举 | 默认值 / 可选值 | 说明 |
+| 参数 / 枚举 | 默认值 / 可选值 | 说明 |
 | --- | --- | --- |
-| `match_options.index` | `1` | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
-| `match_options.mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → scalar` |
+| `index` | `1`（回调优先重载为 `0`） | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
+| `mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → scalar` |
 | `match_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` | 显式指定指令集（`avx512` 仅在 `HEXMATCH_HAS_AVX512 == 1` 时存在） |
 
 ### 4. 最小调用伪代码
@@ -96,8 +96,8 @@ search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nt
 p = search_pattern(begin, end, "48 8B ?? ??");          // 命中返回指针，未命中返回 end
 p = search_pattern(container, "48 8B ?? ??");           // 自动推导字节范围
 
-// 2) 指定选项（C++20 指定初始化器）
-p = search_pattern(begin, end, "E8 ?? ?? ?? ??", { .index = 2, .mode = match_mode::sse2 });
+// 2) 指定匹配序号与指令集（默认 index = 1, mode = auto_select）
+p = search_pattern(begin, end, "E8 ?? ?? ?? ??", 2, match_mode::sse2);
 
 // 3) 回调（1 参数或 2 参数，lambda / 函数指针 / std::bind / 仿函数均可）
 p = search_pattern(begin, end, pat, [](const std::uint8_t* pos) { return false; }); // 遍历全部

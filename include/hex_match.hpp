@@ -343,12 +343,6 @@ enum class match_mode
     avx512,
 };
 
-struct match_options
-{
-    std::size_t index = 1;                     // One-based match index (0 = let filter decide)
-    match_mode mode = match_mode::auto_select; // Instruction set (defaults to runtime best)
-};
-
 struct as_address
 {
     std::ptrdiff_t offset = 0;
@@ -1825,15 +1819,16 @@ template <typename T, typename K = std::string_view, typename F = details::filte
 static T search_pattern(T first,                                    // Start address/pointer of the scan range
                         T last,                                     // End address/pointer of the scan range (exclusive)
                         const K& pattern,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
-                        const match_options& options = {},          // Optional index/offset/size/type/mode (designated initializers)
+                        std::size_t index = 1,                      // One-based match index (0 = let filter decide)
+                        match_mode mode = match_mode::auto_select,  // Instruction set selection (defaults to runtime best)
                         F&& filter = details::filter_default{}      // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
     std::uint8_t* found = nullptr;
     if (search_pattern_simd(details::to_byte_ptr(first),
                             details::to_byte_ptr(last),
-                            pattern, options.index, 0, 0, match_address,
-                            options.mode, found, std::forward<F>(filter))) {
+                            pattern, index, 0, 0, match_address,
+                            mode, found, std::forward<F>(filter))) {
         return last;
     }
     return details::from_byte_ptr<T>(found);
@@ -1845,34 +1840,37 @@ static T search_pattern(T first,                                    // Start add
                         T last,                                     // End address/pointer of the scan range (exclusive)
                         const K& pattern,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                         F&& filter,                                 // bool(const uint8_t*) or bool(const uint8_t*, size_t)
-                        const match_options& options = { .index = 0 } // Defaults to index = 0 so filter controls termination
+                        std::size_t index = 0,                      // Defaults to index = 0 so filter controls termination
+                        match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
-    return search_pattern(first, last, pattern, options, std::forward<F>(filter));
+    return search_pattern(first, last, pattern, index, mode, std::forward<F>(filter));
 }
 
 template <typename V, typename K = std::string_view, typename F = details::filter_default>
     requires details::is_container_buffer_v<V>
-static auto search_pattern(V&& range,                           // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
+static auto search_pattern(V&& range,                               // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
                            const K& pattern,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
-                           const match_options& options = {},       // Optional index/offset/size/type/mode (designated initializers)
+                           std::size_t index = 1,                   // One-based match index (0 = let filter decide)
+                           match_mode mode = match_mode::auto_select, // Instruction set selection (defaults to runtime best)
                            F&& filter = details::filter_default{}   // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, options, std::forward<F>(filter));
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, index, mode, std::forward<F>(filter));
 }
 
 template <typename V, typename K = std::string_view, typename F>
     requires (details::is_container_buffer_v<V>&& details::is_filter_v<F>)
-static auto search_pattern(V&& range,                           // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
+static auto search_pattern(V&& range,                               // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
                            const K& pattern,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                            F&& filter,                              // bool(const uint8_t*) or bool(const uint8_t*, size_t)
-                           const match_options& options = { .index = 0 } // Defaults to index = 0 so filter controls termination
+                           std::size_t index = 0,                   // Defaults to index = 0 so filter controls termination
+                           match_mode mode = match_mode::auto_select // Instruction set selection (defaults to runtime best)
 )
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, options, std::forward<F>(filter));
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, index, mode, std::forward<F>(filter));
 }
 
 template <typename T, typename K = std::string_view, typename S>
@@ -1881,10 +1879,11 @@ static auto search_pattern(T first,
                            T last,
                            const K& pattern,
                            const S& spec,
-                           const match_options& options = {})
+                           std::size_t index = 1,
+                           match_mode mode = match_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
-    const auto hit = search_pattern(first, last, pattern, options);
+    const auto hit = search_pattern(first, last, pattern, index, mode);
     if (hit == last) {
         return {};
     }
@@ -1897,11 +1896,12 @@ template <typename V, typename K = std::string_view, typename S>
 static auto search_pattern(V&& range,
                            const K& pattern,
                            const S& spec,
-                           const match_options& options = {})
+                           std::size_t index = 1,
+                           match_mode mode = match_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
     const auto bytes = details::to_byte_range(range);
-    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, spec, options);
+    return search_pattern(bytes.data(), bytes.data() + bytes.size(), pattern, spec, index, mode);
 }
 
 #if defined(_MSC_VER)

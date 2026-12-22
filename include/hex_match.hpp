@@ -1181,7 +1181,7 @@ namespace details
          *   - Assumes little-endian byte order.
          *   - No bounds checking: `stride` bytes must be readable at both p0 and p1.
          */
-        static HEXMATCH_FORCEINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+        static HEXMATCH_NOINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
                                                                const std::uint8_t* p1,
                                                                vec_t v0,
                                                                vec_t v1) noexcept

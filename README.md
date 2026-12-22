@@ -35,54 +35,97 @@
 ```cpp
 #include <hex_match.hpp>
 #include <cstdint>
-#include <iostream>
+#include <vector>
 
-int main()
-{
-    std::uint8_t bytes[] = {0x48, 0x8B, 0x05, 0x12, 0x34, 0x56, 0x78};
-    void* result = nullptr;
+// 1. 区间 / 容器搜索（未命中返回 end）
+auto* hit = search_pattern(buf, buf + size, "48 8B ?? ??");
+auto* hit2 = search_pattern(vec, "E8 ?? ?? ?? ??");
 
-    // 返回 false 表示找到，true 表示未找到或参数/模式无效。
-    const bool failed = search_pattern(
-        bytes,
-        bytes + sizeof(bytes), // 搜索区间为 [start, end)
-        "48 8B 05",
-        1,                      // 第一次匹配（index 从 1 开始）
-        0,                      // 相对匹配起点的偏移
-        0,                      // match_address 时不使用
-        match_address,
-        result);
+// 2. 直接解析结果（未命中返回类型默认值：nullptr / 0 / 空视图）
+auto* target = search_pattern(buf, "E8 ?? ?? ?? ??", as_relative{});
+auto  imm64  = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offset = 2 });
 
-    if (!failed) {
-        std::cout << "Found at: " << result << '\n';
-    }
-}
+// 3. 回调与选项可按任意顺序传入
+search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nth) {
+    return nth == 2; // 返回 true 停止搜索
+}, { .index = 0, .mode = match_mode::sse2 });
 ```
 
 匹配通配符时，只需更改模式，例如 `"48 8B ?? 5? ?9"`。结束地址不包含在搜索范围内，且 `start` 与 `end` 必须描述有效、可读的同一缓冲区区间。
 
 ## API 概览
 
-头文件提供通用 `search_pattern(...)` 接口和显式 SIMD 入口，如 `search_pattern_sse2(...)`、`search_pattern_sse41(...)`、`search_pattern_avx2(...)`；AVX-512 接口是否可用取决于编译器及构建配置。也可使用 `search_pattern_simd<Implementation>(...)` 选择实现。
+`include/hex_match.hpp` 已移除 `search_pattern_sse2` / `_sse41` / `_avx2` / `_avx512` 独立命名函数，统一由 `match_mode`（默认 `match_mode::auto_select` 自动选择当前 CPU 最优指令集）调度。
 
-| 参数 | 说明 |
-| --- | --- |
-| `start` | 搜索区间起始地址，包含在搜索范围内 |
-| `end` | 搜索区间结束地址，不包含在搜索范围内；范围为 `[start, end)` |
-| `keyword` | 十六进制字节模式字符串，或 API 支持的预解析模式 |
-| `index` | 目标匹配序号，从 `1` 开始；回调可检查匹配并在返回 `true` 时停止搜索 |
-| `offset` | 相对于匹配起始位置的字节偏移 |
-| `size` | `match_constant` 读取的字节数；仅使用该模式时有意义 |
-| `type` | 结果处理方式：`match_constant` 读取值、`match_address` 返回匹配地址、`match_imm` 计算相对立即数目标 |
-| `address` | 接收结果的输出引用，类型需与所选结果模式兼容 |
-| `filter` | 可选回调，参数为匹配地址和匹配序号；返回 `true` 停止继续搜索 |
+### 1. 搜索与解析接口
 
-| 返回值 | 含义 |
-| --- | --- |
-| `false` | 找到并处理了目标匹配 |
-| `true` | 未找到匹配，或模式/参数无效 |
+| 接口 | 签名要点 | 返回值 | 说明 |
+| --- | --- | --- | --- |
+| STL 指针/整数区间 | `search_pattern(first, last, pattern, [options], [filter])` | `T`（保留类型与 `const`） | 未命中返回 `last`；`options` 与 `filter` 可任意顺序传入 |
+| STL 连续容器 | `search_pattern(range, pattern, [options], [filter])` | `std::uint8_t*` | 支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
+| 一步解析结果 | `search_pattern(first, last \| range, pattern, spec, [options])` | 由 `spec` 决定 | 未命中返回默认值（`nullptr` / `0` / 空 `span` / 空 `string_view`） |
+| 独立结果解析 | `resolve_result(pos, spec)` | 由 `spec` 决定 | 将命中地址按 `as_*` 规范转换为目标地址、值、偏移、字节段或字符串 |
+| 旧版兼容接口 | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])` | `bool` | 兼容 8/9/10 参数：`false` = 命中，`true` = 未命中或参数无效 |
+| 底层 SIMD 入口 | `search_pattern_simd<ISA>(...)` / `search_pattern_simd(..., mode, ...)` | `bool` | `ISA` 为 `details::{scalar,sse2,sse41,avx2,avx512}`；`false` = 命中 |
+| 模式预解析 | `hexdigit_to_xdigit(sv, out_vec)` | `bool` | 解析一次后可复用 `vector<uint16_t>` 或 `span<const uint16_t>`；`false` = 成功 |
 
-偏移、读取宽度和地址计算必须处于调用者可安全访问的范围内。请以 `include/hex_match.hpp` 中的函数签名与实现为准；该头文件是当前 API 的权威来源。
+### 2. 结果规范（`as_*`）
+
+| 规范 | 默认参数 | 返回类型 | 说明 |
+| --- | --- | --- | --- |
+| `as_address` | `{ offset = 0 }` | `T`（默认 `std::uint8_t*`） | 返回 `pos + offset`，支持正负偏移 |
+| `as_relative<Disp = int32_t>` | `{ offset = 0, disp_offset = 1, instr_size = 5 }` | `T`（默认 `std::uint8_t*`） | 解析相对跳转/调用目标：`base + instr_size + *(Disp*)(base + disp_offset)` |
+| `as_value<Value>` | `{ offset = 0 }` | `Value` | 以 `memcpy` 读取 `pos + offset` 处的 trivially copyable 值 |
+| `as_offset` | `{ base = nullptr, offset = 0 }` | `std::ptrdiff_t` | 计算相对 `base` 的偏移（如 RVA） |
+| `as_bytes` | `{ offset = 0, length = 0 }` | `std::span<const std::uint8_t>` | 返回固定长度只读字节视图 |
+| `as_string` | `{ offset = 0, max_len = 0 }` | `std::string_view` | 读取 `\0` 结尾字符串；`max_len > 0` 时最多扫描 `max_len` 字节 |
+| `as_relative_value<Value, Disp = int32_t>` | `{ offset = 0, disp_offset = 1, instr_size = 5 }` | `Value` | 先按 `as_relative` 算目标地址，再读取目标处的 `Value`（如 x64 RIP 相对访存） |
+
+### 3. `match_options` 与 `match_mode`
+
+| 字段 / 枚举 | 默认值 / 可选值 | 说明 |
+| --- | --- | --- |
+| `match_options.index` | `1` | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
+| `match_options.mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → scalar` |
+| `match_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` | 显式指定指令集（`avx512` 仅在 `HEXMATCH_HAS_AVX512 == 1` 时存在） |
+
+### 4. 最小调用伪代码
+
+```cpp
+// 1) 基础查找（指针区间 / 容器）
+p = search_pattern(begin, end, "48 8B ?? ??");          // 命中返回指针，未命中返回 end
+p = search_pattern(container, "48 8B ?? ??");           // 自动推导字节范围
+
+// 2) 指定选项（C++20 指定初始化器）
+p = search_pattern(begin, end, "E8 ?? ?? ?? ??", { .index = 2, .mode = match_mode::sse2 });
+
+// 3) 回调（1 参数或 2 参数，lambda / 函数指针 / std::bind / 仿函数均可）
+p = search_pattern(begin, end, pat, [](const std::uint8_t* pos) { return false; }); // 遍历全部
+p = search_pattern(begin, end, pat, [](const std::uint8_t* pos, std::size_t nth) { return nth == 2; });
+
+// 4) 直接提取结果（无需 std::optional，未命中返回 {}）
+addr   = search_pattern(buf, "E8 ?? ?? ?? ??", as_address{ -4 });
+target = search_pattern(buf, "E8 ?? ?? ?? ??", as_relative{});                     // rel32 call/jmp
+jcc    = search_pattern(buf, "0F 84 ?? ?? ?? ??", as_relative<>{ .disp_offset = 2, .instr_size = 6 });
+s_jmp  = search_pattern(buf, "EB ??", as_relative<std::int8_t>{ .disp_offset = 1, .instr_size = 2 });
+val    = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offset = 2 });
+rva    = search_pattern(buf, pat, as_offset{ .base = module_base });
+slice  = search_pattern(buf, pat, as_bytes{ .offset = 0, .length = 8 });
+text   = search_pattern(buf, pat, as_string{ .max_len = 32 });
+rip_v  = search_pattern(buf, "8B 05 ?? ?? ?? ??", as_relative_value<std::uint32_t>{ .disp_offset = 2, .instr_size = 6 });
+
+// 5) 预解析模式复用
+std::vector<std::uint16_t> compiled;
+if (!hexdigit_to_xdigit("55 48 8B EC ?? ?? 57", compiled)) {
+    p = search_pattern(buf, compiled);
+}
+
+// 6) 旧版兼容（返回 false 表示命中）
+void* out = nullptr;
+bool failed = search_pattern(begin, end, pat, 1, 0, 0, match_address, out);
+```
+
+偏移、读取宽度和地址计算必须处于调用者可安全访问的范围内。完整示例见 `test/contract/main.cc` 与 `src/small/main.cc`。请以 `include/hex_match.hpp` 中的函数签名与实现为准；该头文件是当前 API 的权威来源。
 
 ## 构建项目与示例
 
@@ -353,6 +396,8 @@ include/hex_match.hpp       核心 header-only 实现
 src/small/                  内置数据示例
 src/small_file/             文件搜索示例
 src/small_filter/           回调过滤示例
+src/small_process/          进程内存示例（仅 Windows MSVC）
+test/contract/main.cc       完整接口契约与可用性测试
 test/benchmark.cc           Google Benchmark 基准程序
 test/random/random.cc       安全单元测试
 third-party/benchmark/      Google Benchmark 子模块
@@ -361,6 +406,6 @@ third-party/benchmark/      Google Benchmark 子模块
 ## 注意事项
 
 - 只搜索调用者有权访问且已映射为可读的内存区间；不要将无效指针或不连续内存区间传入搜索接口。
-- 对 `search_pattern_sse41`、`search_pattern_avx2`、`search_pattern_avx512` 等显式 SIMD 入口，调用方应先确认目标处理器支持相应指令集；不支持时可能触发非法指令异常。通用接口的具体选择行为请参照头文件实现。
+- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 或 `search_pattern_simd<T>` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
 - `match_constant` 和 `match_imm` 会根据偏移读取或计算地址，调用方必须确保相关字节有效且在允许访问的范围内。
 - Benchmark 是性能测试程序，不是单元测试；运行前请考虑其初始化和计算时间。

@@ -13,5 +13,6 @@
     <Project Path="third-party/benchmark/vsprojects/src/benchmark.vcxproj" Id="c7bf53f9-b848-3283-8f44-6cd53d6c703d" />
   </Folder>
   <Project Path="vsprojects/benchmark.vcxproj" Id="89a3a206-7b08-4a63-862f-50c350a89836" />
+  <Project Path="vsprojects/contract/contract.vcxproj" Id="9e4b7f21-8c3a-4d56-b2e0-7a1c5d8f3e42" />
   <Project Path="vsprojects/random/random.vcxproj" Id="c19a844c-3248-46c4-9684-f689da5614ff" />
 </Solution>

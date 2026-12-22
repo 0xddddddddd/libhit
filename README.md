@@ -86,7 +86,7 @@ int main()
 
 ## 构建项目与示例
 
-要求 CMake 3.20 或更高版本及支持 C++20 的编译器。仓库根 CMake 项目默认在 Windows Visual Studio 生成器中选择 Win32（x86）；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。非 MSVC 编译器会自动添加 `-march=native`。
+要求 CMake 3.20 或更高版本及支持 C++20 的编译器。仓库根 CMake 项目默认在 Windows Visual Studio 生成器中选择 Win32（x86）；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。
 
 ### Windows · Visual Studio（MSVC）
 

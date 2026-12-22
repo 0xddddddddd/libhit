@@ -211,19 +211,19 @@
 #   define HEXMATCH_NOINLINE
 #endif
 
-#if defined(_MSC_VER) || defined(__SSE4_1__)
+#if (defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__)
 #   define HEXMATCH_HAS_SSE41 1
 #else
 #   define HEXMATCH_HAS_SSE41 0
 #endif
 
-#if defined(_MSC_VER) || defined(__AVX2__)
+#if (defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__)
 #   define HEXMATCH_HAS_AVX2 1
 #else
 #   define HEXMATCH_HAS_AVX2 0
 #endif
 
-#if defined(_MSC_VER) || (defined(__AVX512F__) && defined(__AVX512BW__))
+#if (defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__))
 #   define HEXMATCH_HAS_AVX512 1
 #else
 #   define HEXMATCH_HAS_AVX512 0

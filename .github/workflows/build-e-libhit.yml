@@ -41,39 +41,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Ensure VS 2019 (v142) toolset is installed
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -property installationPath
-          $v142Dir = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Directory -Filter "14.2*" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $v142Dir) {
-            Write-Host "Installing v142 (VS 2019) toolset into: $vsPath"
-            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
-            $proc = Start-Process -FilePath $installer -ArgumentList @(
-              "modify",
-              "--installPath", "`"$vsPath`"",
-              "--add", "Microsoft.VisualStudio.Component.VC.v142.x86.x64",
-              "--quiet",
-              "--norestart"
-            ) -Wait -PassThru -NoNewWindow
-            if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-              throw "Failed to install v142 toolset (exit code $($proc.ExitCode))"
-            }
-          } else {
-            Write-Host "v142 (VS 2019) toolset already installed: $($v142Dir.FullName)"
-          }
-
-          $v142Check = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Directory -Filter "14.2*" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $v142Check) {
-            throw "v142 toolset (VC\Tools\MSVC\14.2*) still not found after installation."
-          }
-          Write-Host "Verified v142 toolset: $($v142Check.FullName)"
-
       - name: Configure CMake
         shell: pwsh
         run: |
-          cmake -S . -B build -A ${{ matrix.platform }} `
+          cmake -S . -B build -A ${{ matrix.platform }} -T v142 `
             -DLIBHIT_BUILD_E=ON `
             -DLIBHIT_BUILD_TESTS=OFF `
             -DLIBHIT_BUILD_PYTHON=OFF

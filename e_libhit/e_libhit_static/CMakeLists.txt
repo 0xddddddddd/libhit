@@ -16,23 +16,14 @@ target_include_directories(e_libhit_static
 
 target_link_libraries(e_libhit_static PRIVATE libhit)
 
-target_compile_definitions(e_libhit_static PRIVATE
-    _CONSOLE
-    $<$<STREQUAL:${CMAKE_SIZEOF_VOID_P},4>:WIN32>
-)
-
 target_compile_features(e_libhit_static PRIVATE cxx_std_20)
 
 if(MSVC)
     set_property(TARGET e_libhit_static PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
-    target_compile_options(e_libhit_static PRIVATE
-        /W3
-        /sdl
-        /permissive-
-        /MP
-        $<$<CONFIG:Release>:/Gy /Oi>
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/e_libhit_static.cc" PROPERTIES
+        COMPILE_OPTIONS "/source-charset:utf-8;/execution-charset:gbk"
     )
 endif()
 

@@ -20,26 +20,17 @@ target_link_libraries(e_libhit_fne PRIVATE
     e_libhit_static
 )
 
-target_compile_definitions(e_libhit_fne PRIVATE
-    _CONSOLE
-    $<$<STREQUAL:${CMAKE_SIZEOF_VOID_P},4>:WIN32>
-)
-
 target_compile_features(e_libhit_fne PRIVATE cxx_std_20)
 
 if(MSVC)
     set_property(TARGET e_libhit_fne PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
-    target_compile_options(e_libhit_fne PRIVATE
-        /W3
-        /sdl
-        /permissive-
-        /MP
-        $<$<CONFIG:Release>:/Gy /Oi>
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/e_libhit_fne.cc" PROPERTIES
+        COMPILE_OPTIONS "/source-charset:utf-8;/execution-charset:gbk"
     )
     target_link_options(e_libhit_fne PRIVATE
-        $<$<CONFIG:Release>:/INCREMENTAL:NO /OPT:REF /OPT:ICF>
+        $<$<CONFIG:Release>:/INCREMENTAL:NO>
     )
 endif()
 

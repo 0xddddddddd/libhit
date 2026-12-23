@@ -25,7 +25,7 @@ on:
 
 jobs:
   build:
-    name: Build (${{ matrix.configuration }}|${{ matrix.platform }})
+    name: Build (${{ matrix.configuration }}|${{ matrix.platform }}|${{ matrix.toolset }})
     runs-on: windows-latest
     permissions:
       contents: write
@@ -36,47 +36,32 @@ jobs:
           - configuration: Release
             platform: Win32
             arch: x86
+            toolset: v142
+          - configuration: Release
+            platform: Win32
+            arch: x86
+            toolset: v145
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Ensure VS 2019 (v142) toolset is installed
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -property installationPath
-          $v142Dir = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Directory -Filter "14.2*" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $v142Dir) {
-            Write-Host "Installing v142 (VS 2019) toolset into: $vsPath"
-            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\setup.exe"
-            $proc = Start-Process -FilePath $installer -ArgumentList @(
-              "modify",
-              "--installPath", "`"$vsPath`"",
-              "--add", "Microsoft.VisualStudio.Component.VC.v142.x86.x64",
-              "--quiet",
-              "--norestart"
-            ) -Wait -PassThru -NoNewWindow
-            if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0 -and $proc.ExitCode -ne 3010) {
-              throw "Failed to install v142 toolset (exit code $($proc.ExitCode))"
-            }
-          } else {
-            Write-Host "v142 (VS 2019) toolset already installed: $($v142Dir.FullName)"
-          }
-
-          $v142Check = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Directory -Filter "14.2*" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $v142Check) {
-            throw "v142 toolset (VC\Tools\MSVC\14.2*) still not found after installation."
-          }
-          Write-Host "Verified v142 toolset: $($v142Check.FullName)"
-
       - name: Configure CMake
+        id: cmake_info
         shell: pwsh
         run: |
-          cmake -S . -B build -A ${{ matrix.platform }} `
+          $output = cmake -S . -B build -A ${{ matrix.platform }} -T ${{ matrix.toolset }} `
             -DLIBHIT_BUILD_E=ON `
             -DLIBHIT_BUILD_TESTS=OFF `
-            -DLIBHIT_BUILD_PYTHON=OFF
+            -DLIBHIT_BUILD_PYTHON=OFF 2>&1 | Tee-Object -Variable _out
+          $output | Out-Host
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $generator = ($output | Select-String -Pattern '-- Building for:\s*(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
+          $compiler  = ($output | Select-String -Pattern '-- The CXX compiler identification is\s*(.+)$' | Select-Object -First 1).Matches.Groups[1].Value.Trim()
+          "generator=$generator" >> $env:GITHUB_OUTPUT
+          "compiler=$compiler" >> $env:GITHUB_OUTPUT
+          Write-Host "Detected: $generator | $compiler"
 
       - name: Build with CMake
         shell: pwsh
@@ -91,21 +76,75 @@ jobs:
           Copy-Item "build\e_libhit\e_libhit_static\${{ matrix.configuration }}\e_libhit_static.lib" dist\e_libhit\
           Get-ChildItem dist\e_libhit
 
+      - name: Save build metadata
+        shell: pwsh
+        run: |
+          $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+          $commitHash = (git rev-parse --short HEAD).Trim()
+          $commitFull = (git rev-parse HEAD).Trim()
+          $commitMsg  = (git log -1 --pretty=%s).Trim()
+          $repoUrl    = "${{ github.server_url }}/${{ github.repository }}"
+          $runUrl     = "$repoUrl/actions/runs/${{ github.run_id }}"
+
+          @"
+          ### e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}.zip
+          - **Configuration**: ``${{ matrix.configuration }}|${{ matrix.platform }}|${{ matrix.toolset }}``
+          - **Build Tools**: ${{ steps.cmake_info.outputs.generator }} / ${{ steps.cmake_info.outputs.compiler }}
+          - **Build Date**: $buildDate
+          - **Branch / Ref**: ``${{ github.ref_name }}``
+          - **Commit**: [``$commitHash``]($repoUrl/commit/$commitFull) — $commitMsg
+          - **Repository**: $repoUrl
+          - **Workflow Run**: $runUrl
+          "@ | Set-Content -Path "dist\e_libhit\build-info-${{ matrix.toolset }}.md" -Encoding utf8
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: e_libhit-windows-${{ matrix.arch }}
+          name: e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}
           path: dist/e_libhit/*
 
       - name: Archive release package
         if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
-          Compress-Archive -Path dist/e_libhit/* -DestinationPath e_libhit-windows-${{ matrix.arch }}.zip -Force
+          Compress-Archive -Path "dist/e_libhit/e_libhit.fne","dist/e_libhit/e_libhit_static.lib" -DestinationPath "e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}.zip" -Force
+
+      - name: Upload release zip
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: release-zip-${{ matrix.toolset }}
+          path: e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}.zip
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: artifacts
+
+      - name: Prepare release notes
+        run: |
+          {
+            echo "## Windows Builds (E-Language Library)"
+            echo ""
+            for f in $(ls artifacts/e_libhit-windows-x86-*/build-info-*.md | sort); do
+              cat "$f"
+              echo ""
+            done
+          } > release_notes.md
+          cat release_notes.md
 
       - name: Publish to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: e_libhit-windows-${{ matrix.arch }}.zip
+          files: artifacts/release-zip-*/*.zip
+          body_path: release_notes.md
           generate_release_notes: true

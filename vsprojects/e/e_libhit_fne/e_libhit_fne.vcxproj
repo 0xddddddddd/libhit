@@ -19,7 +19,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\..\e_libhit\e_libhit_fne.cc" />
+    <ClCompile Include="..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.cc" />
     <ClCompile Include="..\..\..\third-party\e\elib\fnshare.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -31,7 +31,7 @@
     <ClInclude Include="..\..\..\third-party\e\elib\PublicIDEFunctions.h" />
   </ItemGroup>
   <ItemGroup>
-    <None Include="..\..\..\e_libhit\e_libhit_fne.def" />
+    <None Include="..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.def" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\e_libhit_static\e_libhit_static.vcxproj">
@@ -114,14 +114,14 @@
       <PreprocessorDefinitions>WIN32;_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\e_libhit\e_libhit_static;..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne.def</ModuleDefinitionFile>
+      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.def</ModuleDefinitionFile>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -136,14 +136,14 @@
       <PreprocessorDefinitions>WIN32;NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\e_libhit\e_libhit_static;..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne.def</ModuleDefinitionFile>
+      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.def</ModuleDefinitionFile>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -156,14 +156,14 @@
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\e_libhit\e_libhit_static;..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne.def</ModuleDefinitionFile>
+      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.def</ModuleDefinitionFile>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
@@ -178,14 +178,14 @@
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <LanguageStandard>stdcpp20</LanguageStandard>
-      <AdditionalIncludeDirectories>..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\..\..\e_libhit\e_libhit_static;..\..\..\include;..\..\..\third-party\e\elib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <RuntimeLibrary>MultiThreaded</RuntimeLibrary>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne.def</ModuleDefinitionFile>
+      <ModuleDefinitionFile>..\..\..\e_libhit\e_libhit_fne\e_libhit_fne.def</ModuleDefinitionFile>
     </Link>
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>

@@ -6,6 +6,12 @@ if(WIN32 AND NOT DEFINED CMAKE_GENERATOR_PLATFORM)
     set(CMAKE_GENERATOR_PLATFORM Win32 CACHE STRING "Target platform" FORCE)
 endif()
 
+# Use the VS 2019 (v142) toolset by default for E-language builds when the caller
+# did not pass -T, so e_libhit_static.lib matches E-language's static linker STL.
+if(WIN32 AND LIBHIT_BUILD_E AND NOT CMAKE_GENERATOR_TOOLSET)
+    set(CMAKE_GENERATOR_TOOLSET "v142" CACHE STRING "Platform toolset" FORCE)
+endif()
+
 # Set default install directory to ./bin (non-MSVC only)
 if(NOT MSVC AND CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
     set(CMAKE_INSTALL_PREFIX "${CMAKE_SOURCE_DIR}/bin" CACHE PATH "Install directory" FORC

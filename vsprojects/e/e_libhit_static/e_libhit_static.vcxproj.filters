@@ -20,7 +20,7 @@
     <ClCompile Include="..\..\..\third-party\e\elib\fnshare.cpp">
       <Filter>third-party\elib</Filter>
     </ClCompile>
-    <ClCompile Include="..\..\..\e_libhit\e_libhit_static.cc">
+    <ClCompile Include="..\..\..\e_libhit\e_libhit_static\e_libhit_static.cc">
       <Filter>src</Filter>
     </ClCompile>
   </ItemGroup>
@@ -46,10 +46,10 @@
     <ClInclude Include="..\..\..\third-party\e\elib\PublicIDEFunctions.h">
       <Filter>third-party\elib</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\..\e_libhit\e_libhit_static.h">
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_static\e_libhit_static.h">
       <Filter>src</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\..\e_libhit\e_libhit_arg_bind.hpp">
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_static\e_libhit_arg_bind.hpp">
       <Filter>include</Filter>
     </ClInclude>
   </ItemGroup>

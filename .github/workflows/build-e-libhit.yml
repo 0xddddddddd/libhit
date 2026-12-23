@@ -1,0 +1,109 @@
+name: Build E-Language Library
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "e_libhit/**"
+      - "include/hex_match.hpp"
+      - "third-party/e/**"
+      - "vsprojects/e/**"
+      - ".github/workflows/build-e-libhit.yml"
+    tags:
+      - "v*"
+  pull_request:
+    paths:
+      - "e_libhit/**"
+      - "include/hex_match.hpp"
+      - "third-party/e/**"
+      - "vsprojects/e/**"
+      - ".github/workflows/build-e-libhit.yml"
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build (${{ matrix.configuration }}|${{ matrix.platform }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Release]
+        platform: [Win32]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Detect installed MSVC PlatformToolset
+        id: toolset
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $msbuildTargets = Join-Path $vsPath "MSBuild\Microsoft\VC"
+
+          # Prefer v142 to match the vcxproj files if installed; otherwise fall back to newest available.
+          $toolsets = Get-ChildItem -Path $msbuildTargets -Recurse -Filter "Microsoft.Cpp.VCTools.*.props" |
+            ForEach-Object {
+              if ($_.Name -match '\.(v\d+)\.default\.props$') { $Matches[1] }
+            } | Sort-Object -Unique -Descending
+
+          if ($toolsets -contains "v142") {
+            $selected = "v142"
+          } elseif ($toolsets.Count -gt 0) {
+            $selected = $toolsets[0]
+          } else {
+            # Fallback to VS version mapping
+            $ver = & $vswhere -latest -property installationVersion
+            if ($ver -like "18.*") { $selected = "v145" }
+            elseif ($ver -like "17.*") { $selected = "v143" }
+            else { $selected = "v142" }
+          }
+
+          Write-Host "Using PlatformToolset: $selected (available: $($toolsets -join ', '))"
+          "name=$selected" >> $env:GITHUB_OUTPUT
+
+      - name: Build e_libhit_static
+        shell: pwsh
+        run: |
+          msbuild vsprojects\e\e_libhit_static\e_libhit_static.vcxproj `
+            /t:Rebuild `
+            /p:Configuration=${{ matrix.configuration }} `
+            /p:Platform=${{ matrix.platform }} `
+            /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
+            /p:WindowsTargetPlatformVersion=10.0 `
+            /m
+
+      - name: Build e_libhit_fne
+        shell: pwsh
+        run: |
+          msbuild vsprojects\e\e_libhit_fne\e_libhit_fne.vcxproj `
+            /t:Build `
+            /p:Configuration=${{ matrix.configuration }} `
+            /p:Platform=${{ matrix.platform }} `
+            /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
+            /p:WindowsTargetPlatformVersion=10.0 `
+            /m
+
+      - name: Collect artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\e_libhit | Out-Null
+          $fne = Get-ChildItem -Path . -Recurse -Filter "e_libhit.fne" | Where-Object { $_.FullName -notmatch '\\dist\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          $lib = Get-ChildItem -Path . -Recurse -Filter "e_libhit_static.lib" | Where-Object { $_.FullName -notmatch '\\dist\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $fne) { throw "e_libhit.fne not found" }
+          if (-not $lib) { throw "e_libhit_static.lib not found" }
+          Copy-Item $fne.FullName dist\e_libhit\
+          Copy-Item $lib.FullName dist\e_libhit\
+          Get-ChildItem dist\e_libhit
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: e_libhit-${{ matrix.configuration }}-${{ matrix.platform }}
+          path: dist/e_libhit/*

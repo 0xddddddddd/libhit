@@ -206,8 +206,8 @@ typedef DATA_TYPE* PDATA_TYPE;
 //      4、参数命令提供方式（由命令的返回值来提供参数数据）。
 typedef struct
 {
-    LPTSTR		m_szName;				// 参数名称
-    LPTSTR		m_szExplain;			// 参数详细解释
+    LPCTSTR		m_szName;				// 参数名称
+    LPCTSTR		m_szExplain;			// 参数详细解释
     SHORT		m_shtBitmapIndex;		// 指定图像索引,从1开始,0表示无.
     SHORT		m_shtBitmapCount;		// 图像数目(用作动画).
 
@@ -255,10 +255,10 @@ struct CMD_INFO
 typedef struct
 #endif
 {
-    LPTSTR		m_szName;			// 命令中文名称
-    LPTSTR		m_szEgName;			// 命令英文名称，可以为空或NULL。
+    LPCTSTR		m_szName;			// 命令中文名称
+    LPCTSTR		m_szEgName;			// 命令英文名称，可以为空或NULL。
 
-    LPTSTR		m_szExplain;		// 命令详细解释
+    LPCTSTR		m_szExplain;		// 命令详细解释
     SHORT		m_shtCategory;		// 全局命令的所属类别，从1开始。对象成员命令的此值为-1。
 
 #define		CT_IS_HIDED			(1 << 2)
@@ -458,8 +458,8 @@ typedef UNIT_PROPERTY* PUNIT_PROPERTY;
 
 typedef struct
 {
-    LPTSTR		m_szName;				// 参数名称
-    LPTSTR		m_szExplain;			// 参数详细解释
+    LPCTSTR		m_szName;				// 参数名称
+    LPCTSTR		m_szExplain;			// 参数详细解释
 
 #define EAS_IS_BOOL_ARG     (1 << 0)	// 为逻辑型参数，如无此标志，默认为整数型参数
     DWORD		m_dwState;		// 参数MASK
@@ -784,9 +784,9 @@ typedef LIB_DATA_TYPE_INFO* PLIB_DATA_TYPE_INFO;
 
 typedef struct  // 库常量数据结构
 {
-    LPTSTR	m_szName;
-    LPTSTR	m_szEgName;
-    LPTSTR	m_szExplain;
+    LPCTSTR	m_szName;
+    LPCTSTR	m_szEgName;
+    LPCTSTR	m_szExplain;
 
     SHORT	m_shtLayout;
 
@@ -1289,7 +1289,7 @@ typedef struct
         //   譬如 krnln.fnX 库，在做其它与此同名但功能完全不一致的库时，应当改变此格式号，
         // 以防止错误装载。
 
-    LPTSTR				m_szGuid;
+    LPCTSTR				m_szGuid;
         // 对应于本库的唯一GUID串，不能为NULL或空，库的所有版本此串都应相同。
         // 如果为ActiveX控件，此串记录其CLSID。
     INT					m_nMajorVersion;	// 本库的主版本号，必须大于0。
@@ -1307,10 +1307,10 @@ typedef struct
     INT					m_nRqSysKrnlLibMajorVer;	// 所需要的系统核心支持库的主版本号。
     INT					m_nRqSysKrnlLibMinorVer;	// 所需要的系统核心支持库的次版本号。
 
-    LPTSTR				m_szName;
+    LPCTSTR				m_szName;
         // 库名，不能为NULL或空。
     INT					m_nLanguage;	// 库所支持的语言。
-    LPTSTR				m_szExplain;	// 库详细解释
+    LPCTSTR				m_szExplain;	// 库详细解释
 
 #define		LBS_FUNC_NO_RUN_CODE		(1 << 2)
     // 本库仅为声明库，没有对应功能的支持代码，因此不能运行。
@@ -1328,14 +1328,14 @@ typedef struct
     DWORD				m_dwState;
 
 //////////////////
-    LPTSTR				m_szAuthor;
-    LPTSTR				m_szZipCode;
-    LPTSTR				m_szAddress;
-    LPTSTR				m_szPhoto;
-    LPTSTR				m_szFax;
-    LPTSTR				m_szEmail;
-    LPTSTR				m_szHomePage;
-    LPTSTR				m_szOther;
+    LPCTSTR				m_szAuthor;
+    LPCTSTR				m_szZipCode;
+    LPCTSTR				m_szAddress;
+    LPCTSTR				m_szPhoto;
+    LPCTSTR				m_szFax;
+    LPCTSTR				m_szEmail;
+    LPCTSTR				m_szHomePage;
+    LPCTSTR				m_szOther;
 
 //////////////////
     INT                 m_nDataTypeCount;	// 本库中自定义数据类型的数目。
@@ -1344,7 +1344,7 @@ typedef struct
         // 的库登记数组中的索引值加1后的值为1。
 
     INT					m_nCategoryCount;	// 全局命令类别数目，可为0。
-    LPTSTR				m_szzCategory;		// 全局命令类别说明表
+    LPCTSTR				m_szzCategory;		// 全局命令类别说明表
 
     // 本库中提供的所有命令（全局命令及对象命令）的数目（可为0）。
     INT					m_nCmdCount;
@@ -1356,7 +1356,7 @@ typedef struct
     // （仅限一行20字符，如果希望自行初始位置而不被自动加入到工具菜单，则
     // 名称应该以@开始，此时会接收到值为 -(nAddInFnIndex + 1) 的调用通知），
     // 第二个为功能详细介绍（仅限一行60字符），最后由两个空串结束。
-    LPTSTR				m_szzAddInFnInfo;
+    LPCTSTR				m_szzAddInFnInfo;
 
     PFN_NOTIFY_LIB		m_pfnNotify;		// 不能为NULL
 
@@ -1365,13 +1365,13 @@ typedef struct
     //     有关SuperTemplate的说明，两个字符串说明一个SuperTemplate。
     // 第一个为SuperTemplate名称（仅限一行30字符），第二个为详细介绍（不限），
     // 最后由两个空串结束。
-    LPTSTR m_szzSuperTemplateInfo;
+    LPCTSTR m_szzSuperTemplateInfo;
 
     // 本库预先定义的所有常量。
     INT	m_nLibConstCount;
     PLIB_CONST_INFO m_pLibConst;
 
-    LPTSTR m_szzDependFiles;	// 可为NULL
+    LPCTSTR m_szzDependFiles;	// 可为NULL
     // 本库正常运行所需要依赖的其他支持文件
 }
 LIB_INFO, * PLIB_INFO;

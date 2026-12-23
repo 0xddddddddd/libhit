@@ -1,1271 +1,598 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#   define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#   define NOMINMAX
-#endif
-#ifndef _CRT_SECURE_NO_WARNINGS
-#   define _CRT_SECURE_NO_WARNINGS
-#endif
+ï»¿#include "e_libhit_static.h"
+#include "e_libhit_arg_bind.hpp"
 
-#include <windows.h>
-#include <oaidl.h>
-#include <cstdint>
-#include <cstring>
-#include <limits>
-#include <new>
-#include <string_view>
-#include <vector>
+#include <string>
+#include <hex_match.hpp>
 
-#ifndef __COMPILE_LANG_VER
-#   define __COMPILE_LANG_VER __GBK_LANG_VER
-#endif
-
-#include "lang.h"
-#include "lib2.h"
-#include "hex_match.hpp"
-
-namespace libhit_e
+namespace libhit
 {
-    static PFN_NOTIFY_SYS s_fnNotifySys = nullptr;
+    typedef BOOL(*e_filter_fn)(ptrdiff_t pos, size_t nth);
 
-    inline void set_notify_sys(PFN_NOTIFY_SYS fn) noexcept
+    struct search_context
     {
-        s_fnNotifySys = fn;
-    }
-
-    inline void* eh_malloc(std::size_t size) noexcept
-    {
-        if (s_fnNotifySys == nullptr || size == 0 || size > static_cast<std::size_t>(INT_MAX)) {
-            return nullptr;
-        }
-        return reinterpret_cast<void*>(static_cast<std::uintptr_t>(
-            s_fnNotifySys(NRS_MALLOC, static_cast<DWORD>(size), 0)));
-    }
-
-    inline char* eh_clone_text(const char* src, std::size_t len) noexcept
-    {
-        if (src == nullptr || len == 0 || len >= static_cast<std::size_t>(INT_MAX)) {
-            return nullptr;
-        }
-        char* dst = static_cast<char*>(eh_malloc(len + 1));
-        if (dst == nullptr) {
-            return nullptr;
-        }
-        std::memcpy(dst, src, len);
-        dst[len] = '\0';
-        return dst;
-    }
-
-    inline LPBYTE eh_clone_bin(const std::uint8_t* data, std::size_t len) noexcept
-    {
-        if (data == nullptr || len == 0 || len > static_cast<std::size_t>(INT_MAX) - sizeof(INT) * 2) {
-            return nullptr;
-        }
-        LPBYTE dst = static_cast<LPBYTE>(eh_malloc(sizeof(INT) * 2 + len));
-        if (dst == nullptr) {
-            return nullptr;
-        }
-        *reinterpret_cast<INT*>(dst) = 1;
-        *reinterpret_cast<INT*>(dst + sizeof(INT)) = static_cast<INT>(len);
-        std::memcpy(dst + sizeof(INT) * 2, data, len);
-        return dst;
-    }
-
-    inline void eh_set_int_array(const MDATA_INF& arg, const std::vector<INT>& values) noexcept
-    {
-        if (arg.m_ppAryData == nullptr || s_fnNotifySys == nullptr) {
-            return;
-        }
-
-        if (*arg.m_ppAryData != nullptr) {
-            s_fnNotifySys(NRS_FREE_ARY, SDT_INT,
-                          static_cast<DWORD>(reinterpret_cast<std::uintptr_t>(*arg.m_ppAryData)));
-            *arg.m_ppAryData = nullptr;
-        }
-
-        const std::size_t count = values.size();
-        if (count > (static_cast<std::size_t>(INT_MAX) / sizeof(INT)) - 2) {
-            return;
-        }
-
-        INT* out = static_cast<INT*>(eh_malloc(sizeof(INT) * (2 + count)));
-        if (out == nullptr) {
-            return;
-        }
-        out[0] = 1;
-        out[1] = static_cast<INT>(count);
-        if (count > 0) {
-            std::memcpy(out + 2, values.data(), count * sizeof(INT));
-        }
-        *arg.m_ppAryData = out;
-    }
-
-    struct bin_view
-    {
-        const std::uint8_t* data = nullptr;
-        std::size_t size = 0;
+        e_bind::e_bin data;
+        e_bind::mdata_inf keyword;
+        std::int32_t index;
+        std::int32_t offset;
+        std::int32_t size;
+        match_type type;
+        std::int32_t& refaddr;
+        libhit::e_filter_fn filter = nullptr;
+        match_mode mode = match_mode::auto_select;
     };
 
-    inline bin_view read_bin(const MDATA_INF& inf) noexcept
+    template <typename F>
+    static bool with_keyword(const e_bind::mdata_inf& keyword, F&& func)
     {
-        if (inf.m_dtDataType != SDT_BIN || inf.m_pBin == nullptr) {
-            return {};
-        }
-        const INT raw_len = *reinterpret_cast<const INT*>(inf.m_pBin + sizeof(INT));
-        if (raw_len <= 0) {
-            return {};
-        }
-        return { inf.m_pBin + sizeof(INT) * 2, static_cast<std::size_t>(raw_len) };
-    }
-
-    inline std::string_view read_text(const MDATA_INF& inf) noexcept
-    {
-        if (inf.m_dtDataType != SDT_TEXT || inf.m_pText == nullptr) {
-            return {};
-        }
-        return std::string_view(inf.m_pText);
-    }
-
-    inline INT opt_int(INT nArgCount, PMDATA_INF pArgInf, INT idx, INT default_val) noexcept
-    {
-        if (idx >= nArgCount || pArgInf[idx].m_dtDataType == _SDT_NULL) {
-            return default_val;
-        }
-        return pArgInf[idx].m_int;
-    }
-
-    inline bool opt_bool(INT nArgCount, PMDATA_INF pArgInf, INT idx, bool default_val) noexcept
-    {
-        if (idx >= nArgCount || pArgInf[idx].m_dtDataType == _SDT_NULL) {
-            return default_val;
-        }
-        return pArgInf[idx].m_bool != 0;
-    }
-
-    // Ò×ÓïÑÔ SDT_INT ÄÚ´æµØÖ·°´ÎÞ·ûºÅ 32 Î»×ª»»£¬±ÜÃâ x64 ÏÂ·ûºÅÀ©Õ¹
-    inline const std::uint8_t* addr_from_int(INT addr) noexcept
-    {
-        return reinterpret_cast<const std::uint8_t*>(
-            static_cast<std::uintptr_t>(static_cast<std::uint32_t>(addr)));
-    }
-
-    inline INT addr_to_int(const std::uint8_t* ptr) noexcept
-    {
-        return static_cast<INT>(static_cast<std::uint32_t>(
-            reinterpret_cast<std::uintptr_t>(ptr)));
-    }
-
-    using e_filter_fn = BOOL(WINAPI*)(INT pos, INT nth);
-
-    inline e_filter_fn opt_filter(INT nArgCount, PMDATA_INF pArgInf, INT idx) noexcept
-    {
-        if (idx >= nArgCount || pArgInf[idx].m_dtDataType != SDT_SUB_PTR ||
-            pArgInf[idx].m_dwSubCodeAdr == 0) {
-            return nullptr;
-        }
-        return reinterpret_cast<e_filter_fn>(
-            static_cast<std::uintptr_t>(pArgInf[idx].m_dwSubCodeAdr));
-    }
-
-    inline match_mode detect_best_mode_safe() noexcept
-    {
-        static volatile LONG s_cached = 0;
-        LONG v = InterlockedCompareExchange(&s_cached, 0, 0);
-        if (v != 0) {
-            return static_cast<match_mode>(v);
-        }
-        match_mode best = match_mode::scalar;
-#if HEXMATCH_HAS_AVX512
-        if (details::cpu_ok<details::avx512>()) best = match_mode::avx512;
-        else
-#endif
-#if HEXMATCH_HAS_AVX2
-        if (details::cpu_ok<details::avx2>()) best = match_mode::avx2;
-        else
-#endif
-#if HEXMATCH_HAS_SSE41
-        if (details::cpu_ok<details::sse41>()) best = match_mode::sse41;
-        else
-#endif
-        if (details::cpu_ok<details::sse2>()) best = match_mode::sse2;
-
-        InterlockedExchange(&s_cached, static_cast<LONG>(best));
-        return best;
-    }
-
-    inline match_mode effective_mode(match_mode mode) noexcept
-    {
-        return mode == match_mode::auto_select ? detect_best_mode_safe() : mode;
-    }
-
-    inline bool mode_valid(INT raw) noexcept
-    {
-        switch (static_cast<match_mode>(raw)) {
-            case match_mode::auto_select:
-            case match_mode::scalar:
-            case match_mode::sse2:
-                return true;
-#if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:
-                return true;
-#endif
-#if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:
-                return true;
-#endif
-#if HEXMATCH_HAS_AVX512
-            case match_mode::avx512:
-                return true;
-#endif
-            default:
-                return false;
-        }
-    }
-
-    inline bool mode_supported(match_mode mode) noexcept
-    {
-        switch (effective_mode(mode)) {
-            case match_mode::scalar: return true;
-            case match_mode::sse2:   return details::cpu_ok<details::sse2>();
-#if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:  return details::cpu_ok<details::sse41>();
-#endif
-#if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:   return details::cpu_ok<details::avx2>();
-#endif
-#if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: return details::cpu_ok<details::avx512>();
-#endif
-            default:                 return false;
-        }
-    }
-
-    // ×¢Òâ£ºhex_match.hpp µÄËùÓÐÂ·¾¶£¨º¬ scalar SWAR£©ÔÚÖ÷Ñ­»·ÖÐ¾ù°´ stride ¶ÁÈ¡
-    // scalar/sse2/sse41 = 64B£¬avx2 = 128B£¬avx512 = 256B
-    inline std::size_t mode_tail_pad(match_mode effective) noexcept
-    {
-        switch (effective) {
-            case match_mode::scalar:
-            case match_mode::sse2:
-            case match_mode::sse41:  return 64;
-            case match_mode::avx2:   return 128;
-#if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: return 256;
-#endif
-            default:                 return 256;
-        }
-    }
-
-    inline bool has_anchor(const std::vector<std::uint16_t>& words) noexcept
-    {
-        for (const std::uint16_t w : words) {
-            if (details::is_anchor(w)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    inline bool parse_and_validate(std::string_view sv, std::vector<std::uint16_t>& out) noexcept
-    {
-        try {
-            out.clear();
-            if (sv.empty() || parser_pattern(sv, out)) {
-                return false;
-            }
-            return has_anchor(out);
-        } catch (...) {
-            return false;
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Ïß³Ì°²È«µÄÔ¤±àÒëÌØÕ÷Âë¾ä±ú±í£¨´¿Áã³õÊ¼»¯ POD + Win32 SRWLOCK£¬ÎÞ¾²Ì¬¹¹Ôì£©
-    // -------------------------------------------------------------------------
-    struct pattern_slot
-    {
-        std::uint16_t* words;
-        std::size_t len;
-    };
-
-    static SRWLOCK s_pattern_lock = SRWLOCK_INIT;
-    static pattern_slot* s_slots = nullptr;
-    static std::size_t s_slot_count = 0;
-    static std::size_t s_slot_cap = 0;
-
-    struct srw_guard
-    {
-        SRWLOCK* lock;
-        explicit srw_guard(SRWLOCK* l) noexcept : lock(l) { AcquireSRWLockExclusive(lock); }
-        ~srw_guard() noexcept { ReleaseSRWLockExclusive(lock); }
-    };
-
-    inline INT store_pattern(const std::vector<std::uint16_t>& words) noexcept
-    {
-        if (words.empty()) {
-            return 0;
-        }
-        HANDLE heap = GetProcessHeap();
-        if (heap == nullptr) {
-            return 0;
-        }
-        const std::size_t bytes = words.size() * sizeof(std::uint16_t);
-        auto* copy = static_cast<std::uint16_t*>(HeapAlloc(heap, 0, bytes));
-        if (copy == nullptr) {
-            return 0;
-        }
-        std::memcpy(copy, words.data(), bytes);
-
-        srw_guard guard(&s_pattern_lock);
-        for (std::size_t i = 0; i < s_slot_count; ++i) {
-            if (s_slots[i].words == nullptr) {
-                s_slots[i].words = copy;
-                s_slots[i].len = words.size();
-                return static_cast<INT>(i + 1);
-            }
-        }
-        if (s_slot_count >= static_cast<std::size_t>(INT_MAX)) {
-            HeapFree(heap, 0, copy);
-            return 0;
-        }
-        if (s_slot_count == s_slot_cap) {
-            const std::size_t new_cap = s_slot_cap == 0 ? 16 : s_slot_cap * 2;
-            const std::size_t table_bytes = new_cap * sizeof(pattern_slot);
-            auto* next = static_cast<pattern_slot*>(
-                s_slots ? HeapReAlloc(heap, 0, s_slots, table_bytes)
-                        : HeapAlloc(heap, 0, table_bytes));
-            if (next == nullptr) {
-                HeapFree(heap, 0, copy);
-                return 0;
-            }
-            s_slots = next;
-            s_slot_cap = new_cap;
-        }
-        s_slots[s_slot_count].words = copy;
-        s_slots[s_slot_count].len = words.size();
-        ++s_slot_count;
-        return static_cast<INT>(s_slot_count);
-    }
-
-    inline void release_pattern(INT handle) noexcept
-    {
-        if (handle <= 0) {
-            return;
-        }
-        std::uint16_t* to_free = nullptr;
-        {
-            srw_guard guard(&s_pattern_lock);
-            const std::size_t idx = static_cast<std::size_t>(handle - 1);
-            if (idx < s_slot_count && s_slots[idx].words != nullptr) {
-                to_free = s_slots[idx].words;
-                s_slots[idx].words = nullptr;
-                s_slots[idx].len = 0;
-            }
-        }
-        if (to_free != nullptr) {
-            HeapFree(GetProcessHeap(), 0, to_free);
-        }
-    }
-
-    inline void release_all_patterns() noexcept
-    {
-        HANDLE heap = GetProcessHeap();
-        srw_guard guard(&s_pattern_lock);
-        if (s_slots != nullptr) {
-            for (std::size_t i = 0; i < s_slot_count; ++i) {
-                if (s_slots[i].words != nullptr) {
-                    HeapFree(heap, 0, s_slots[i].words);
-                }
-            }
-            HeapFree(heap, 0, s_slots);
-            s_slots = nullptr;
-            s_slot_count = 0;
-            s_slot_cap = 0;
-        }
-    }
-
-    inline bool copy_pattern(INT handle, std::vector<std::uint16_t>& out) noexcept
-    {
-        if (handle <= 0) {
-            return false;
-        }
-        try {
-            srw_guard guard(&s_pattern_lock);
-            const std::size_t idx = static_cast<std::size_t>(handle - 1);
-            if (idx >= s_slot_count || s_slots[idx].words == nullptr || s_slots[idx].len == 0) {
-                return false;
-            }
-            out.assign(s_slots[idx].words, s_slots[idx].words + s_slots[idx].len);
-            return has_anchor(out);
-        } catch (...) {
-            return false;
-        }
-    }
-    // -------------------------------------------------------------------------
-    // ÑÏ¸ñ²»Ô½½çµÄ±êÁ¿Î²ÇøÆ¥Åä£¨²»»á¶ÁÈ¡ [begin, end) Ö®ÍâµÄÈÎºÎ×Ö½Ú£©
-    // -------------------------------------------------------------------------
-    using match_cb_fn = bool(*)(void* ctx, const std::uint8_t* pos, std::size_t nth);
-
-    inline const std::uint8_t* scalar_match_exact(const std::uint8_t* begin,
-                                                  const std::uint8_t* end,
-                                                  const std::uint16_t* words,
-                                                  std::size_t pat_len,
-                                                  std::size_t& total_matches,
-                                                  std::size_t index,
-                                                  match_cb_fn cb,
-                                                  void* cb_ctx)
-    {
-        const std::size_t len = static_cast<std::size_t>(end - begin);
-        if (pat_len == 0 || pat_len > len) {
-            return end;
-        }
-
-        std::size_t anchor_off = 0;
-        bool found_anchor = false;
-        for (std::size_t i = 0; i < pat_len; ++i) {
-            if (details::is_anchor(words[i])) {
-                anchor_off = i;
-                found_anchor = true;
+        switch (keyword.m_dtDataType & ~DT_IS_VAR) {
+            case SDT_TEXT:
+            {
+                const char* s = e_bind::is_var_arg(keyword)
+                    ? (keyword.m_ppText ? *keyword.m_ppText : nullptr)
+                    : keyword.m_pText;
+                if (s) return func(std::string_view(s));
                 break;
             }
-        }
-        if (!found_anchor) {
-            return end;
-        }
-
-        const std::uint8_t anchor_val = LOBYTE(words[anchor_off]);
-        const std::uint8_t* last = end - pat_len;
-
-        for (const std::uint8_t* cur = begin; cur <= last;) {
-            const std::size_t search_len = static_cast<std::size_t>(last - cur) + 1;
-            const auto* hit = static_cast<const std::uint8_t*>(
-                std::memchr(cur + anchor_off, anchor_val, search_len));
-            if (hit == nullptr) {
-                return end;
-            }
-
-            const std::uint8_t* pos = hit - anchor_off;
-            bool ok = true;
-            for (std::size_t j = 0; j < pat_len; ++j) {
-                const std::uint16_t w = words[j];
-                if (static_cast<std::uint8_t>(pos[j] & HIBYTE(w)) != LOBYTE(w)) {
-                    ok = false;
-                    break;
+            case SDT_BIN:
+                if (const auto* hdr = e_bind::get_bin_header(keyword); hdr && !hdr->empty()) {
+                    return func(std::span<const std::uint16_t>(reinterpret_cast<const std::uint16_t*>(hdr->data()),
+                                                               static_cast<std::size_t>(hdr->size) / sizeof(std::uint16_t)));
                 }
-            }
-
-            if (ok) {
-                ++total_matches;
-                if ((cb != nullptr && cb(cb_ctx, pos, total_matches)) ||
-                    (index != 0 && total_matches == index)) {
-                    return pos;
-                }
-            }
-
-            cur = pos + 1;
+                break;
+            default: break;
         }
+        return true; // Failure matches search_pattern return convention.
+    }
+}
 
-        return end;
+void libhit_parser_pattern(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct parser_pattern_args
+    {
+        std::string_view text;
+        e_bind::e_bin buffer;
+    };
+
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
     }
 
-    struct forward_ctx
-    {
-        match_cb_fn cb;
-        void* cb_ctx;
-        std::size_t* total_matches;
-        std::size_t index;
+    if (!e_bind::validate<parser_pattern_args>(arg_inf, arg_cnt)) {
+        return;
+    }
 
-        bool operator()(const std::uint8_t* pos) const
+    parser_pattern_args args = e_bind::parse<parser_pattern_args>(arg_inf, arg_cnt);
+
+    if (args.text.empty() || args.buffer.empty()) {
+        return;
+    }
+
+    std::vector<std::uint16_t> buffer;
+    if (parser_pattern(args.text, buffer) || buffer.empty()) {
+        return;
+    }
+
+    const std::size_t bytes_needed = buffer.size() * sizeof(std::uint16_t);
+    if (bytes_needed > static_cast<std::size_t>(args.buffer.size)) {
+        return;
+    }
+
+    std::memcpy(args.buffer.data, buffer.data(), bytes_needed);
+    ret_data->m_bool = TRUE;
+}
+
+void libhit_search_pattern_sse2(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<libhit::search_context>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    libhit::search_context args = e_bind::parse<libhit::search_context>(arg_inf, arg_cnt);
+
+    if (args.data.empty()) {
+        return;
+    }
+
+    __try
+    {
+        ret_data->m_bool = static_cast<BOOL>(!libhit::with_keyword(args.keyword, [&] (const auto& kw)
         {
-            ++(*total_matches);
-            return (cb != nullptr && cb(cb_ctx, pos, *total_matches)) ||
-                   (index != 0 && *total_matches == index);
-        }
+            return search_pattern(args.data.begin(),
+                                  args.data.end(),
+                                  kw,
+                                  args.index,
+                                  args.offset,
+                                  args.size,
+                                  args.type,
+                                  args.refaddr,
+                                  args.filter,
+                                  match_mode::sse2);
+        }));
+
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_search_pattern_avx2(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<libhit::search_context>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    libhit::search_context args = e_bind::parse<libhit::search_context>(arg_inf, arg_cnt);
+
+    if (args.data.empty()) {
+        return;
+    }
+
+    __try
+    {
+        ret_data->m_bool = static_cast<BOOL>(!libhit::with_keyword(args.keyword, [&] (const auto& kw)
+        {
+            return search_pattern(args.data.begin(),
+                                  args.data.end(),
+                                  kw,
+                                  args.index,
+                                  args.offset,
+                                  args.size,
+                                  args.type,
+                                  args.refaddr,
+                                  args.filter,
+                                  match_mode::avx2);
+        }));
+
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_search_pattern_avx512(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<libhit::search_context>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    libhit::search_context args = e_bind::parse<libhit::search_context>(arg_inf, arg_cnt);
+
+    if (args.data.empty()) {
+        return;
+    }
+
+    __try
+    {
+        ret_data->m_bool = static_cast<BOOL>(!libhit::with_keyword(args.keyword, [&] (const auto& kw)
+        {
+            return search_pattern(args.data.begin(),
+                                  args.data.end(),
+                                  kw,
+                                  args.index,
+                                  args.offset,
+                                  args.size,
+                                  args.type,
+                                  args.refaddr,
+                                  args.filter,
+                                  match_mode::avx512);
+        }));
+
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_search_pattern_auto(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<libhit::search_context>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    libhit::search_context args = e_bind::parse<libhit::search_context>(arg_inf, arg_cnt);
+
+    if (args.data.empty()) {
+        return;
+    }
+
+    __try
+    {
+        ret_data->m_bool = static_cast<BOOL>(!libhit::with_keyword(args.keyword, [&] (const auto& kw)
+        {
+            return search_pattern(args.data.begin(),
+                                  args.data.end(),
+                                  kw,
+                                  args.index,
+                                  args.offset,
+                                  args.size,
+                                  args.type,
+                                  args.refaddr,
+                                  args.filter);
+        }));
+
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_search_pattern(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<libhit::search_context>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    libhit::search_context args = e_bind::parse<libhit::search_context>(arg_inf, arg_cnt);
+
+    if (args.data.empty()) {
+        return;
+    }
+
+    __try
+    {
+        ret_data->m_bool = static_cast<BOOL>(!libhit::with_keyword(args.keyword, [&] (const auto& kw)
+        {
+            return search_pattern(args.data.begin(),
+                                  args.data.end(),
+                                  kw,
+                                  args.index,
+                                  args.offset,
+                                  args.size,
+                                  args.type,
+                                  args.refaddr,
+                                  args.filter,
+                                  args.mode);
+        }));
+
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_resolve_address(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_address
+    {
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
     };
 
-    inline const std::uint8_t* search_pattern_safe(const std::uint8_t* begin,
-                                                   std::size_t len,
-                                                   const std::vector<std::uint16_t>& words,
-                                                   std::size_t index,
-                                                   match_mode mode,
-                                                   match_cb_fn cb,
-                                                   void* cb_ctx)
-    {
-        const std::uint8_t* end = begin + len;
-        if (begin == nullptr || words.empty() || words.size() > len || !has_anchor(words)) {
-            return end;
-        }
-
-        const match_mode effective = effective_mode(mode);
-        const std::size_t pad = mode_tail_pad(effective);
-        std::size_t total_matches = 0;
-
-        if (len <= pad) {
-            return scalar_match_exact(begin, end, words.data(), words.size(),
-                                      total_matches, index, cb, cb_ctx);
-        }
-
-        const std::uint8_t* simd_end = end - pad;
-        const std::size_t simd_len = static_cast<std::size_t>(simd_end - begin);
-
-        if (words.size() <= simd_len) {
-            forward_ctx fwd{ cb, cb_ctx, &total_matches, index };
-            auto* b = const_cast<std::uint8_t*>(begin);
-            auto* e = const_cast<std::uint8_t*>(simd_end);
-            std::uint8_t* found = nullptr;
-            bool missed = true;
-            switch (effective) {
-                case match_mode::scalar:
-                    missed = details::scanner<details::scalar>::search_pattern(b, e, words, 0, 0, 0, match_address, found, fwd);
-                    break;
-                case match_mode::sse2:
-                    missed = details::scanner<details::sse2>::search_pattern(b, e, words, 0, 0, 0, match_address, found, fwd);
-                    break;
-#if HEXMATCH_HAS_SSE41
-                case match_mode::sse41:
-                    missed = details::scanner<details::sse41>::search_pattern(b, e, words, 0, 0, 0, match_address, found, fwd);
-                    break;
-#endif
-#if HEXMATCH_HAS_AVX2
-                case match_mode::avx2:
-                    missed = details::scanner<details::avx2>::search_pattern(b, e, words, 0, 0, 0, match_address, found, fwd);
-                    break;
-#endif
-#if HEXMATCH_HAS_AVX512
-                case match_mode::avx512:
-                    missed = details::scanner<details::avx512>::search_pattern(b, e, words, 0, 0, 0, match_address, found, fwd);
-                    break;
-#endif
-                default:
-                    break;
-            }
-            if (!missed && found != nullptr) {
-                return found;
-            }
-        }
-
-        // Î²Çø´°¿ÚÏòÇ°ÖØµþ (pat_len - 1) ×Ö½Ú£¬È·±£¿ç simd_end ±ß½çµÄÃüÖÐ²»¶ªÊ§
-        const std::size_t tail_start_off = simd_len > (words.size() - 1)
-            ? simd_len - (words.size() - 1)
-            : 0;
-        return scalar_match_exact(begin + tail_start_off, end, words.data(), words.size(),
-                                  total_matches, index, cb, cb_ctx);
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
     }
 
-    inline bool search_pattern_seh(const std::uint8_t* begin,
-                                   std::size_t len,
-                                   const std::vector<std::uint16_t>& words,
-                                   std::size_t index,
-                                   match_mode mode,
-                                   match_cb_fn cb,
-                                   void* cb_ctx,
-                                   const std::uint8_t*& out_hit) noexcept
-    {
-#if defined(_MSC_VER)
-        __try {
-            out_hit = search_pattern_safe(begin, len, words, index, mode, cb, cb_ctx);
-            return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            out_hit = begin + len;
-            return false;
-        }
-#else
-        out_hit = search_pattern_safe(begin, len, words, index, mode, cb, cb_ctx);
-        return true;
-#endif
+    if (!e_bind::validate<resolve_address>(arg_inf, arg_cnt)) {
+        return;
     }
 
-    struct e_cb_adapter
+    resolve_address args = e_bind::parse<resolve_address>(arg_inf, arg_cnt);
+
+    if (!args.pos) {
+        return;
+    }
+
+    __try
     {
-        const std::uint8_t* base;
-        bool is_mem_addr;
-        e_filter_fn fn;
+        ret_data->m_int = resolve_result<std::int32_t>(args.pos, as_address{ .offset = args.offset });
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_int = -1;
+}
+
+void libhit_resolve_relative(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_relative_args
+    {
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
+        std::int32_t disp_offset;
+        std::int32_t instr_size;
     };
 
-    inline bool invoke_e_cb(void* ctx, const std::uint8_t* pos, std::size_t nth)
-    {
-        const auto* adapter = static_cast<const e_cb_adapter*>(ctx);
-        const INT pos_val = adapter->is_mem_addr
-            ? addr_to_int(pos)
-            : static_cast<INT>(pos - adapter->base);
-        return adapter->fn(pos_val, static_cast<INT>(nth)) != 0;
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
     }
 
-    struct collect_adapter
+    if (!e_bind::validate<resolve_relative_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_relative_args args = e_bind::parse<resolve_relative_args>(arg_inf, arg_cnt);
+
+    if (!args.pos) {
+        return;
+    }
+
+    __try
     {
-        const std::uint8_t* base;
-        bool is_mem_addr;
-        std::vector<INT>* out;
+        ret_data->m_int = resolve_result<std::int32_t>(args.pos, as_relative<std::int32_t>
+        {
+            .offset = args.offset,
+                .disp_offset = args.disp_offset > 0 ? static_cast<std::size_t>(args.disp_offset) : 1,
+                .instr_size = args.instr_size > 0 ? static_cast<std::size_t>(args.instr_size) : 5
+        });
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_int = 0;
+}
+
+void libhit_resolve_value(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_value_args
+    {
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
+        std::int32_t size;
     };
 
-    inline bool invoke_collect(void* ctx, const std::uint8_t* pos, std::size_t /*nth*/)
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<resolve_value_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_value_args args = e_bind::parse<resolve_value_args>(arg_inf, arg_cnt);
+
+    if (!args.pos) {
+        return;
+    }
+
+    __try
     {
-        const auto* adapter = static_cast<const collect_adapter*>(ctx);
-        const INT pos_val = adapter->is_mem_addr
-            ? addr_to_int(pos)
-            : static_cast<INT>(pos - adapter->base);
-        adapter->out->push_back(pos_val);
-        return false;
+        switch (args.size) {
+            case 1: ret_data->m_int64 = resolve_result(args.pos, as_value<std::uint8_t>{.offset = args.offset });  return;
+            case 2: ret_data->m_int64 = resolve_result(args.pos, as_value<std::uint16_t>{.offset = args.offset }); return;
+            case 4: ret_data->m_int64 = resolve_result(args.pos, as_value<std::uint32_t>{.offset = args.offset }); return;
+            case 8: ret_data->m_int64 = resolve_result(args.pos, as_value<std::int64_t>{.offset = args.offset });  return;
+            default: break;
+        }
     }
-
-    // -------------------------------------------------------------------------
-    // ±ß½ç¼ì²éÓëÊýÖµ¶ÁÈ¡¸¨Öú
-    // -------------------------------------------------------------------------
-    inline bool check_bounds(std::size_t len, INT pos, INT offset,
-                             std::size_t width, std::size_t& out_idx) noexcept
+    __except (1)
     {
-        const std::int64_t target = static_cast<std::int64_t>(pos) + static_cast<std::int64_t>(offset);
-        if (target < 0 || static_cast<std::uint64_t>(target) + width > len) {
-            return false;
-        }
-        out_idx = static_cast<std::size_t>(target);
-        return true;
+
     }
 
-    inline bool read_int_raw(const std::uint8_t* ptr, INT width, bool is_unsigned, INT64& out) noexcept
+    ret_data->m_int64 = -1;
+}
+
+void libhit_resolve_offset(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_offset_args
     {
-        switch (width) {
-            case 1:
-                if (is_unsigned) { std::uint8_t v{};  std::memcpy(&v, ptr, 1); out = static_cast<INT64>(v); }
-                else             { std::int8_t v{};   std::memcpy(&v, ptr, 1); out = static_cast<INT64>(v); }
-                return true;
-            case 2:
-                if (is_unsigned) { std::uint16_t v{}; std::memcpy(&v, ptr, 2); out = static_cast<INT64>(v); }
-                else             { std::int16_t v{};  std::memcpy(&v, ptr, 2); out = static_cast<INT64>(v); }
-                return true;
-            case 4:
-                if (is_unsigned) { std::uint32_t v{}; std::memcpy(&v, ptr, 4); out = static_cast<INT64>(v); }
-                else             { std::int32_t v{};  std::memcpy(&v, ptr, 4); out = static_cast<INT64>(v); }
-                return true;
-            case 8:
-                if (is_unsigned) { std::uint64_t v{}; std::memcpy(&v, ptr, 8); out = static_cast<INT64>(v); }
-                else             { std::int64_t v{};  std::memcpy(&v, ptr, 8); out = static_cast<INT64>(v); }
-                return true;
-            default:
-                return false;
-        }
+        std::ptrdiff_t pos;
+        std::ptrdiff_t base;
+        std::ptrdiff_t offset;
+    };
+
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
     }
 
-    inline bool read_int_seh(const std::uint8_t* ptr, INT width, bool is_unsigned, INT64& out) noexcept
+    if (!e_bind::validate<resolve_offset_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_offset_args args = e_bind::parse<resolve_offset_args>(arg_inf, arg_cnt);
+
+    if (!args.pos) {
+        return;
+    }
+
+    __try
     {
-#if defined(_MSC_VER)
-        __try {
-            return read_int_raw(ptr, width, is_unsigned, out);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            out = 0;
-            return false;
-        }
-#else
-        return read_int_raw(ptr, width, is_unsigned, out);
-#endif
-    }
+        const auto rel = resolve_result(args.pos, as_offset
+                                        {
+                                            .base = reinterpret_cast<const void*>(static_cast<std::uintptr_t>(args.base)),
+                                            .offset = args.offset
+                                        }
+        );
 
-    inline bool resolve_mem_relative_seh(const std::uint8_t* base,
-                                         INT offset,
-                                         INT disp_offset,
-                                         INT instr_size,
-                                         INT disp_size,
-                                         bool disp_signed,
-                                         INT& out_addr) noexcept
+        ret_data->m_int64 = static_cast<INT64>(rel);
+        return;
+    }
+    __except (1)
     {
-#if defined(_MSC_VER)
-        __try {
-            const std::uintptr_t ins = reinterpret_cast<std::uintptr_t>(base) +
-                                       static_cast<std::ptrdiff_t>(offset);
-            const auto* disp_ptr = reinterpret_cast<const std::uint8_t*>(
-                ins + static_cast<std::ptrdiff_t>(disp_offset));
-            INT64 disp = 0;
-            if (!read_int_raw(disp_ptr, disp_size, !disp_signed, disp)) {
-                return false;
-            }
-            const std::uintptr_t target = ins + static_cast<std::ptrdiff_t>(instr_size) +
-                                          static_cast<std::ptrdiff_t>(disp);
-            out_addr = static_cast<INT>(static_cast<std::uint32_t>(target));
-            return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            out_addr = 0;
-            return false;
-        }
-#else
-        const std::uintptr_t ins = reinterpret_cast<std::uintptr_t>(base) +
-                                   static_cast<std::ptrdiff_t>(offset);
-        const auto* disp_ptr = reinterpret_cast<const std::uint8_t*>(
-            ins + static_cast<std::ptrdiff_t>(disp_offset));
-        INT64 disp = 0;
-        if (!read_int_raw(disp_ptr, disp_size, !disp_signed, disp)) {
-            return false;
-        }
-        const std::uintptr_t target = ins + static_cast<std::ptrdiff_t>(instr_size) +
-                                      static_cast<std::ptrdiff_t>(disp);
-        out_addr = static_cast<INT>(static_cast<std::uint32_t>(target));
-        return true;
-#endif
+
     }
 
-    inline bool measure_mem_string_seh(const char* ptr, INT max_len, std::size_t& out_len) noexcept
+    ret_data->m_int64 = -1;
+}
+
+void libhit_resolve_bytes(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_bytes_args
     {
-#if defined(_MSC_VER)
-        __try {
-            if (max_len > 0) {
-                const auto* nul = static_cast<const char*>(
-                    std::memchr(ptr, '\0', static_cast<std::size_t>(max_len)));
-                out_len = nul ? static_cast<std::size_t>(nul - ptr) : static_cast<std::size_t>(max_len);
-            } else {
-                out_len = std::strlen(ptr);
-            }
-            return true;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            out_len = 0;
-            return false;
-        }
-#else
-        if (max_len > 0) {
-            const auto* nul = static_cast<const char*>(
-                std::memchr(ptr, '\0', static_cast<std::size_t>(max_len)));
-            out_len = nul ? static_cast<std::size_t>(nul - ptr) : static_cast<std::size_t>(max_len);
-        } else {
-            out_len = std::strlen(ptr);
-        }
-        return true;
-#endif
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
+        e_bind::e_bin buffer;
+    };
+
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
     }
 
-    inline INT clone_mem_string_seh(const char* ptr, std::size_t len, char*& out) noexcept
+    if (!e_bind::validate<resolve_bytes_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_bytes_args args = e_bind::parse<resolve_bytes_args>(arg_inf, arg_cnt);
+
+    if (!args.pos || args.buffer.empty()) {
+        return;
+    }
+
+    __try
     {
-#if defined(_MSC_VER)
-        __try {
-            out = eh_clone_text(ptr, len);
-            return 1;
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {
-            out = nullptr;
-            return 0;
-        }
-#else
-        out = eh_clone_text(ptr, len);
-        return 1;
-#endif
-    }
+        const auto bytes = resolve_result(args.pos, as_bytes
+                                          {
+                                              .offset = args.offset,
+                                              .length = static_cast<std::size_t>(args.buffer.size)
+                                          }
+        );
 
-    inline INT do_find(const std::uint8_t* begin,
-                       std::size_t len,
-                       bool is_mem_addr,
-                       const std::vector<std::uint16_t>& words,
-                       INT raw_index,
-                       INT raw_mode,
-                       e_filter_fn cb_fn) noexcept
+        if (bytes.size() > static_cast<std::size_t>(args.buffer.size)) {
+            return;
+        }
+
+        std::memcpy(args.buffer.data, bytes.data(), bytes.size());
+        ret_data->m_bool = TRUE;
+        return;
+    }
+    __except (1)
     {
-        const INT not_found = is_mem_addr ? 0 : -1;
-        if (begin == nullptr || len == 0 || raw_index < 0 || !mode_valid(raw_mode)) {
-            return not_found;
-        }
 
-        const match_mode mode = static_cast<match_mode>(raw_mode);
-        if (!mode_supported(mode)) {
-            return not_found;
-        }
-
-        const std::uint8_t* end = begin + len;
-        const std::uint8_t* hit = end;
-        e_cb_adapter adapter{ begin, is_mem_addr, cb_fn };
-
-        const bool ok = search_pattern_seh(begin, len, words,
-                                           static_cast<std::size_t>(raw_index),
-                                           mode,
-                                           cb_fn ? invoke_e_cb : nullptr,
-                                           cb_fn ? &adapter : nullptr,
-                                           hit);
-        if (!ok || hit == end) {
-            return not_found;
-        }
-
-        return is_mem_addr ? addr_to_int(hit) : static_cast<INT>(hit - begin);
     }
 
-    inline INT do_find_all(const std::uint8_t* begin,
-                           std::size_t len,
-                           bool is_mem_addr,
-                           const std::vector<std::uint16_t>& words,
-                           const MDATA_INF& out_ary_arg,
-                           INT raw_mode) noexcept
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_resolve_string(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_string_args
     {
-        std::vector<INT> hits;
-        if (begin == nullptr || len == 0 || !mode_valid(raw_mode)) {
-            eh_set_int_array(out_ary_arg, hits);
-            return -1;
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
+        std::int32_t max_len;
+        e_bind::e_bin buffer;
+    };
+
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<resolve_string_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_string_args args = e_bind::parse<resolve_string_args>(arg_inf, arg_cnt);
+
+    if (!args.pos || args.max_len < 0 || args.buffer.empty()) {
+        return;
+    }
+
+    __try
+    {
+        const auto text = resolve_result(args.pos, as_string
+                                         {
+                                             .offset = args.offset,
+                                             .max_len = static_cast<std::size_t>(args.max_len)
+                                         }
+        );
+
+        const auto cap = static_cast<std::size_t>(args.buffer.size);
+        const std::size_t copy_len = text.size() < cap ? text.size() : cap;
+
+        if (copy_len > 0) {
+            std::memcpy(args.buffer.data, text.data(), copy_len);
         }
 
-        const match_mode mode = static_cast<match_mode>(raw_mode);
-        if (!mode_supported(mode)) {
-            eh_set_int_array(out_ary_arg, hits);
-            return -1;
+        ret_data->m_bool = TRUE;
+        return;
+    }
+    __except (1)
+    {
+
+    }
+
+    ret_data->m_bool = FALSE;
+}
+
+void libhit_resolve_relative_value(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
+{
+    struct resolve_relative_value_args
+    {
+        std::ptrdiff_t pos;
+        std::ptrdiff_t offset;
+        std::int32_t disp_offset;
+        std::int32_t instr_size;
+        std::int32_t size;
+    };
+
+    if (!ret_data || !arg_inf || arg_cnt <= 0) {
+        return;
+    }
+
+    if (!e_bind::validate<resolve_relative_value_args>(arg_inf, arg_cnt)) {
+        return;
+    }
+
+    resolve_relative_value_args args = e_bind::parse<resolve_relative_value_args>(arg_inf, arg_cnt);
+
+    if (!args.pos) {
+        return;
+    }
+
+    const std::size_t disp_off = args.disp_offset > 0 ? static_cast<std::size_t>(args.disp_offset) : 1;
+    const std::size_t insn_sz = args.instr_size > 0 ? static_cast<std::size_t>(args.instr_size) : 5;
+
+    __try
+    {
+        switch (args.size)
+        {
+            case 1: ret_data->m_int64 = resolve_result(args.pos, as_relative_value<std::uint8_t>{.offset = args.offset, .disp_offset = disp_off, .instr_size = insn_sz });  return;
+            case 2: ret_data->m_int64 = resolve_result(args.pos, as_relative_value<std::uint16_t>{.offset = args.offset, .disp_offset = disp_off, .instr_size = insn_sz }); return;
+            case 4: ret_data->m_int64 = resolve_result(args.pos, as_relative_value<std::uint32_t>{.offset = args.offset, .disp_offset = disp_off, .instr_size = insn_sz }); return;
+            case 8: ret_data->m_int64 = resolve_result(args.pos, as_relative_value<std::int64_t>{.offset = args.offset, .disp_offset = disp_off, .instr_size = insn_sz });  return;
+            default: break;
         }
+    }
+    __except (1)
+    {
 
-        collect_adapter adapter{ begin, is_mem_addr, &hits };
-        const std::uint8_t* unused_hit = nullptr;
-        const bool ok = search_pattern_seh(begin, len, words, 0, mode, invoke_collect, &adapter, unused_hit);
-        if (!ok) {
-            hits.clear();
-            eh_set_int_array(out_ary_arg, hits);
-            return -1;
-        }
-
-        eh_set_int_array(out_ary_arg, hits);
-        return static_cast<INT>(hits.size());
-    }
-} // namespace libhit_e
-
-#ifndef E_LIBHIT_BUILD_FNE
-extern "C" INT WINAPI libhit_ProcessNotifyLib(INT nMsg, DWORD dwParam1, DWORD /*dwParam2*/)
-{
-    switch (nMsg) {
-        case NL_SYS_NOTIFY_FUNCTION:
-            libhit_e::set_notify_sys(reinterpret_cast<PFN_NOTIFY_SYS>(static_cast<std::uintptr_t>(dwParam1)));
-            return NR_OK;
-        case NL_FREE_LIB_DATA:
-            libhit_e::release_all_patterns();
-            return NR_OK;
-        default:
-            return NR_ERR;
-    }
-}
-#endif
-
-// 0. È¡×î¼ÑÄ£Ê½ () -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_best_mode(PMDATA_INF pRetData, INT /*nArgCount*/, PMDATA_INF /*pArgInf*/)
-{
-    pRetData->m_int = static_cast<INT>(libhit_e::detect_best_mode_safe());
-}
-
-// 1. Ä£Ê½ÊÇ·ñÖ§³Ö (Ä£Ê½) -> Âß¼­ÐÍ
-extern "C" void __cdecl libhit_cpu_ok(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    if (nArgCount < 1 || !libhit_e::mode_valid(pArgInf[0].m_int)) {
-        pRetData->m_bool = FALSE;
-        return;
-    }
-    pRetData->m_bool = libhit_e::mode_supported(static_cast<match_mode>(pArgInf[0].m_int)) ? TRUE : FALSE;
-}
-
-// 2. ±àÒëÌØÕ÷Âë (ÌØÕ÷Âë) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_compile(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = 0;
-    if (nArgCount < 1) {
-        return;
-    }
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::parse_and_validate(libhit_e::read_text(pArgInf[0]), words)) {
-        return;
-    }
-    pRetData->m_int = libhit_e::store_pattern(words);
-}
-
-// 3. ÊÍ·ÅÌØÕ÷Âë (ÌØÕ÷Âë¾ä±ú)
-extern "C" void __cdecl libhit_free_pattern(PMDATA_INF /*pRetData*/, INT nArgCount, PMDATA_INF pArgInf)
-{
-    if (nArgCount >= 1) {
-        libhit_e::release_pattern(pArgInf[0].m_int);
-    }
-}
-
-// 4. ËÑË÷ÌØÕ÷Âë (Êý¾Ý, ÌØÕ÷Âë, [ÐòºÅ=1], [Ä£Ê½=0], [»Øµ÷×Ó³ÌÐò]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = -1;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::parse_and_validate(libhit_e::read_text(pArgInf[1]), words)) {
-        return;
-    }
-    const INT index = libhit_e::opt_int(nArgCount, pArgInf, 2, 1);
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 3, static_cast<INT>(match_mode::auto_select));
-    const auto cb = libhit_e::opt_filter(nArgCount, pArgInf, 4);
-    pRetData->m_int = libhit_e::do_find(bin.data, bin.size, false, words, index, mode, cb);
-}
-
-// 5. ËÑË÷ÄÚ´æÌØÕ÷Âë (ÆðÊ¼µØÖ·, ½áÊøµØÖ·, ÌØÕ÷Âë, [ÐòºÅ=1], [Ä£Ê½=0], [»Øµ÷×Ó³ÌÐò]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find_mem(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = 0;
-    if (nArgCount < 3) {
-        return;
-    }
-    const auto* start = libhit_e::addr_from_int(pArgInf[0].m_int);
-    const auto* end = libhit_e::addr_from_int(pArgInf[1].m_int);
-    if (start == nullptr || end <= start) {
-        return;
-    }
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::parse_and_validate(libhit_e::read_text(pArgInf[2]), words)) {
-        return;
-    }
-    const INT index = libhit_e::opt_int(nArgCount, pArgInf, 3, 1);
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 4, static_cast<INT>(match_mode::auto_select));
-    const auto cb = libhit_e::opt_filter(nArgCount, pArgInf, 5);
-    pRetData->m_int = libhit_e::do_find(start, static_cast<std::size_t>(end - start), true, words, index, mode, cb);
-}
-
-// 6. ËÑË÷È«²¿ÌØÕ÷Âë (Êý¾Ý, ÌØÕ÷Âë, ½á¹ûÊý×é, [Ä£Ê½=0]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find_all(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = -1;
-    if (nArgCount < 3) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::parse_and_validate(libhit_e::read_text(pArgInf[1]), words)) {
-        std::vector<INT> empty;
-        libhit_e::eh_set_int_array(pArgInf[2], empty);
-        return;
-    }
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 3, static_cast<INT>(match_mode::auto_select));
-    pRetData->m_int = libhit_e::do_find_all(bin.data, bin.size, false, words, pArgInf[2], mode);
-}
-
-// 7. ËÑË÷È«²¿ÄÚ´æÌØÕ÷Âë (ÆðÊ¼µØÖ·, ½áÊøµØÖ·, ÌØÕ÷Âë, ½á¹ûÊý×é, [Ä£Ê½=0]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find_all_mem(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = -1;
-    if (nArgCount < 4) {
-        return;
-    }
-    const auto* start = libhit_e::addr_from_int(pArgInf[0].m_int);
-    const auto* end = libhit_e::addr_from_int(pArgInf[1].m_int);
-    std::vector<std::uint16_t> words;
-    if (start == nullptr || end <= start ||
-        !libhit_e::parse_and_validate(libhit_e::read_text(pArgInf[2]), words)) {
-        std::vector<INT> empty;
-        libhit_e::eh_set_int_array(pArgInf[3], empty);
-        return;
-    }
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 4, static_cast<INT>(match_mode::auto_select));
-    pRetData->m_int = libhit_e::do_find_all(start, static_cast<std::size_t>(end - start), true, words, pArgInf[3], mode);
-}
-
-// 8. ËÑË÷Ô¤±àÒëÌØÕ÷Âë (Êý¾Ý, ÌØÕ÷Âë¾ä±ú, [ÐòºÅ=1], [Ä£Ê½=0], [»Øµ÷×Ó³ÌÐò]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find_compiled(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = -1;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::copy_pattern(pArgInf[1].m_int, words)) {
-        return;
-    }
-    const INT index = libhit_e::opt_int(nArgCount, pArgInf, 2, 1);
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 3, static_cast<INT>(match_mode::auto_select));
-    const auto cb = libhit_e::opt_filter(nArgCount, pArgInf, 4);
-    pRetData->m_int = libhit_e::do_find(bin.data, bin.size, false, words, index, mode, cb);
-}
-
-// 9. ËÑË÷Ô¤±àÒëÄÚ´æÌØÕ÷Âë (ÆðÊ¼µØÖ·, ½áÊøµØÖ·, ÌØÕ÷Âë¾ä±ú, [ÐòºÅ=1], [Ä£Ê½=0], [»Øµ÷×Ó³ÌÐò]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_find_compiled_mem(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = 0;
-    if (nArgCount < 3) {
-        return;
-    }
-    const auto* start = libhit_e::addr_from_int(pArgInf[0].m_int);
-    const auto* end = libhit_e::addr_from_int(pArgInf[1].m_int);
-    if (start == nullptr || end <= start) {
-        return;
-    }
-    std::vector<std::uint16_t> words;
-    if (!libhit_e::copy_pattern(pArgInf[2].m_int, words)) {
-        return;
-    }
-    const INT index = libhit_e::opt_int(nArgCount, pArgInf, 3, 1);
-    const INT mode = libhit_e::opt_int(nArgCount, pArgInf, 4, static_cast<INT>(match_mode::auto_select));
-    const auto cb = libhit_e::opt_filter(nArgCount, pArgInf, 5);
-    pRetData->m_int = libhit_e::do_find(start, static_cast<std::size_t>(end - start), true, words, index, mode, cb);
-}
-
-// 10. ½âÎöÏà¶ÔµØÖ· (Êý¾Ý, Î»ÖÃ, [Æ«ÒÆ=0], [Î»ÒÆÆ«ÒÆ=1], [Ö¸Áî³¤¶È=5], [Î»ÒÆ×Ö½ÚÊý=4], [ÊÇ·ñÓÐ·ûºÅ=Õæ]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_resolve_relative(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = -1;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 2, 0);
-    const INT disp_offset = libhit_e::opt_int(nArgCount, pArgInf, 3, 1);
-    const INT instr_size = libhit_e::opt_int(nArgCount, pArgInf, 4, 5);
-    const INT disp_size = libhit_e::opt_int(nArgCount, pArgInf, 5, 4);
-    const bool disp_signed = libhit_e::opt_bool(nArgCount, pArgInf, 6, true);
-
-    if (bin.data == nullptr || disp_offset < 0 || disp_size <= 0) {
-        return;
     }
 
-    const std::int64_t total_off = static_cast<std::int64_t>(offset) + static_cast<std::int64_t>(disp_offset);
-    if (total_off < std::numeric_limits<INT>::min() || total_off > std::numeric_limits<INT>::max()) {
-        return;
-    }
-
-    std::size_t disp_idx = 0;
-    if (!libhit_e::check_bounds(bin.size, pos, static_cast<INT>(total_off),
-                                static_cast<std::size_t>(disp_size), disp_idx)) {
-        return;
-    }
-
-    INT64 disp = 0;
-    if (!libhit_e::read_int_raw(bin.data + disp_idx, disp_size, !disp_signed, disp)) {
-        return;
-    }
-
-    const std::int64_t target = static_cast<std::int64_t>(pos) +
-                                static_cast<std::int64_t>(offset) +
-                                static_cast<std::int64_t>(instr_size) +
-                                disp;
-    pRetData->m_int = static_cast<INT>(target);
-}
-
-// 11. ½âÎöÊýÖµ (Êý¾Ý, Î»ÖÃ, [×Ö½ÚÊý=4], [ÊÇ·ñÎÞ·ûºÅ=¼Ù], [Æ«ÒÆ=0]) -> ³¤ÕûÊýÐÍ
-extern "C" void __cdecl libhit_resolve_int(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int64 = 0;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const INT width = libhit_e::opt_int(nArgCount, pArgInf, 2, 4);
-    const bool is_unsigned = libhit_e::opt_bool(nArgCount, pArgInf, 3, false);
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 4, 0);
-
-    if (bin.data == nullptr || (width != 1 && width != 2 && width != 4 && width != 8)) {
-        return;
-    }
-
-    std::size_t idx = 0;
-    if (!libhit_e::check_bounds(bin.size, pos, offset, static_cast<std::size_t>(width), idx)) {
-        return;
-    }
-
-    INT64 val = 0;
-    if (libhit_e::read_int_raw(bin.data + idx, width, is_unsigned, val)) {
-        pRetData->m_int64 = val;
-    }
-}
-
-// 12. ½âÎöÐ¡Êý (Êý¾Ý, Î»ÖÃ, [ÊÇ·ñË«¾«¶È=Õæ], [Æ«ÒÆ=0]) -> Ë«¾«¶ÈÐ¡ÊýÐÍ
-extern "C" void __cdecl libhit_resolve_float(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_double = 0.0;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const bool is_double = libhit_e::opt_bool(nArgCount, pArgInf, 2, true);
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 3, 0);
-    const std::size_t width = is_double ? 8 : 4;
-
-    std::size_t idx = 0;
-    if (bin.data == nullptr || !libhit_e::check_bounds(bin.size, pos, offset, width, idx)) {
-        return;
-    }
-
-    if (is_double) {
-        double v = 0.0;
-        std::memcpy(&v, bin.data + idx, sizeof(v));
-        pRetData->m_double = v;
-    } else {
-        float v = 0.0f;
-        std::memcpy(&v, bin.data + idx, sizeof(v));
-        pRetData->m_double = static_cast<double>(v);
-    }
-}
-
-// 13. ½âÎöÏà¶ÔÊýÖµ (Êý¾Ý, Î»ÖÃ, [×Ö½ÚÊý=4], [ÊÇ·ñÎÞ·ûºÅ=¼Ù], [Æ«ÒÆ=0], [Î»ÒÆÆ«ÒÆ=1], [Ö¸Áî³¤¶È=5], [Î»ÒÆ×Ö½ÚÊý=4], [Î»ÒÆÓÐ·ûºÅ=Õæ]) -> ³¤ÕûÊýÐÍ
-extern "C" void __cdecl libhit_resolve_relative_int(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int64 = 0;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const INT width = libhit_e::opt_int(nArgCount, pArgInf, 2, 4);
-    const bool is_unsigned = libhit_e::opt_bool(nArgCount, pArgInf, 3, false);
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 4, 0);
-    const INT disp_offset = libhit_e::opt_int(nArgCount, pArgInf, 5, 1);
-    const INT instr_size = libhit_e::opt_int(nArgCount, pArgInf, 6, 5);
-    const INT disp_size = libhit_e::opt_int(nArgCount, pArgInf, 7, 4);
-    const bool disp_signed = libhit_e::opt_bool(nArgCount, pArgInf, 8, true);
-
-    if (bin.data == nullptr || disp_offset < 0 || disp_size <= 0 ||
-        (width != 1 && width != 2 && width != 4 && width != 8)) {
-        return;
-    }
-
-    const std::int64_t total_off = static_cast<std::int64_t>(offset) + static_cast<std::int64_t>(disp_offset);
-    if (total_off < std::numeric_limits<INT>::min() || total_off > std::numeric_limits<INT>::max()) {
-        return;
-    }
-
-    std::size_t disp_idx = 0;
-    if (!libhit_e::check_bounds(bin.size, pos, static_cast<INT>(total_off),
-                                static_cast<std::size_t>(disp_size), disp_idx)) {
-        return;
-    }
-
-    INT64 disp = 0;
-    if (!libhit_e::read_int_raw(bin.data + disp_idx, disp_size, !disp_signed, disp)) {
-        return;
-    }
-
-    const std::int64_t target = static_cast<std::int64_t>(pos) +
-                                static_cast<std::int64_t>(offset) +
-                                static_cast<std::int64_t>(instr_size) +
-                                disp;
-    if (target < 0 || static_cast<std::uint64_t>(target) + static_cast<std::size_t>(width) > bin.size) {
-        return;
-    }
-
-    INT64 val = 0;
-    if (libhit_e::read_int_raw(bin.data + static_cast<std::size_t>(target), width, is_unsigned, val)) {
-        pRetData->m_int64 = val;
-    }
-}
-
-// 14. ½âÎö×Ö½Ú¼¯ (Êý¾Ý, Î»ÖÃ, ³¤¶È, [Æ«ÒÆ=0]) -> ×Ö½Ú¼¯
-extern "C" void __cdecl libhit_resolve_bytes(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_pBin = nullptr;
-    if (nArgCount < 3) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const INT length = pArgInf[2].m_int;
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 3, 0);
-
-    if (bin.data == nullptr || length <= 0) {
-        return;
-    }
-
-    std::size_t idx = 0;
-    if (!libhit_e::check_bounds(bin.size, pos, offset, static_cast<std::size_t>(length), idx)) {
-        return;
-    }
-
-    pRetData->m_pBin = libhit_e::eh_clone_bin(bin.data + idx, static_cast<std::size_t>(length));
-}
-
-// 15. ½âÎöÎÄ±¾ (Êý¾Ý, Î»ÖÃ, [Æ«ÒÆ=0], [×î´ó³¤¶È=0]) -> ÎÄ±¾ÐÍ
-extern "C" void __cdecl libhit_resolve_string(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_pText = nullptr;
-    if (nArgCount < 2) {
-        return;
-    }
-    const auto bin = libhit_e::read_bin(pArgInf[0]);
-    const INT pos = pArgInf[1].m_int;
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 2, 0);
-    const INT max_len = libhit_e::opt_int(nArgCount, pArgInf, 3, 0);
-
-    if (bin.data == nullptr || max_len < 0) {
-        return;
-    }
-
-    std::size_t idx = 0;
-    if (!libhit_e::check_bounds(bin.size, pos, offset, 0, idx)) {
-        return;
-    }
-
-    const std::size_t avail = bin.size - idx;
-    const std::size_t limit = (max_len > 0 && static_cast<std::size_t>(max_len) < avail)
-        ? static_cast<std::size_t>(max_len)
-        : avail;
-    const char* str = reinterpret_cast<const char*>(bin.data + idx);
-    const auto* nul = static_cast<const char*>(std::memchr(str, '\0', limit));
-    const std::size_t slen = nul ? static_cast<std::size_t>(nul - str) : limit;
-    pRetData->m_pText = libhit_e::eh_clone_text(str, slen);
-}
-
-// 16. ½âÎöÄÚ´æÏà¶ÔµØÖ· (µØÖ·, [Æ«ÒÆ=0], [Î»ÒÆÆ«ÒÆ=1], [Ö¸Áî³¤¶È=5], [Î»ÒÆ×Ö½ÚÊý=4], [ÊÇ·ñÓÐ·ûºÅ=Õæ]) -> ÕûÊýÐÍ
-extern "C" void __cdecl libhit_resolve_mem_relative(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int = 0;
-    if (nArgCount < 1) {
-        return;
-    }
-    const auto* base = libhit_e::addr_from_int(pArgInf[0].m_int);
-    if (base == nullptr) {
-        return;
-    }
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 1, 0);
-    const INT disp_offset = libhit_e::opt_int(nArgCount, pArgInf, 2, 1);
-    const INT instr_size = libhit_e::opt_int(nArgCount, pArgInf, 3, 5);
-    const INT disp_size = libhit_e::opt_int(nArgCount, pArgInf, 4, 4);
-    const bool disp_signed = libhit_e::opt_bool(nArgCount, pArgInf, 5, true);
-
-    INT target = 0;
-    if (libhit_e::resolve_mem_relative_seh(base, offset, disp_offset, instr_size, disp_size, disp_signed, target)) {
-        pRetData->m_int = target;
-    }
-}
-
-// 17. ½âÎöÄÚ´æÊýÖµ (µØÖ·, [×Ö½ÚÊý=4], [ÊÇ·ñÎÞ·ûºÅ=¼Ù], [Æ«ÒÆ=0]) -> ³¤ÕûÊýÐÍ
-extern "C" void __cdecl libhit_resolve_mem_int(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_int64 = 0;
-    if (nArgCount < 1) {
-        return;
-    }
-    const auto* base = libhit_e::addr_from_int(pArgInf[0].m_int);
-    if (base == nullptr) {
-        return;
-    }
-    const INT width = libhit_e::opt_int(nArgCount, pArgInf, 1, 4);
-    const bool is_unsigned = libhit_e::opt_bool(nArgCount, pArgInf, 2, false);
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 3, 0);
-
-    INT64 val = 0;
-    if (libhit_e::read_int_seh(base + offset, width, is_unsigned, val)) {
-        pRetData->m_int64 = val;
-    }
-}
-
-// 18. ½âÎöÄÚ´æÎÄ±¾ (µØÖ·, [Æ«ÒÆ=0], [×î´ó³¤¶È=0]) -> ÎÄ±¾ÐÍ
-extern "C" void __cdecl libhit_resolve_mem_string(PMDATA_INF pRetData, INT nArgCount, PMDATA_INF pArgInf)
-{
-    pRetData->m_pText = nullptr;
-    if (nArgCount < 1) {
-        return;
-    }
-    const auto* base = libhit_e::addr_from_int(pArgInf[0].m_int);
-    if (base == nullptr) {
-        return;
-    }
-    const INT offset = libhit_e::opt_int(nArgCount, pArgInf, 1, 0);
-    const INT max_len = libhit_e::opt_int(nArgCount, pArgInf, 2, 0);
-    if (max_len < 0) {
-        return;
-    }
-
-    const char* ptr = reinterpret_cast<const char*>(base + offset);
-    std::size_t slen = 0;
-    if (!libhit_e::measure_mem_string_seh(ptr, max_len, slen) || slen == 0) {
-        return;
-    }
-    char* text = nullptr;
-    if (libhit_e::clone_mem_string_seh(ptr, slen, text)) {
-        pRetData->m_pText = text;
-    }
+    ret_data->m_int64 = 0;
 }

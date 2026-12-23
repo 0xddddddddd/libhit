@@ -23,6 +23,8 @@
     <ClCompile Include="..\..\..\third-party\e\elib\fnshare.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_arg_bind.hpp" />
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_static.h" />
     <ClInclude Include="..\..\..\include\hex_match.hpp" />
     <ClInclude Include="..\..\..\third-party\e\elib\fnshare.h" />
     <ClInclude Include="..\..\..\third-party\e\elib\krnllib.h" />
@@ -181,6 +183,13 @@
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
     <Lib />
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <PostBuildEvent>
+      <Command>if not exist "D:\e\static_lib" mkdir "D:\e\static_lib"
+copy /Y "$(TargetPath)" "D:\e\static_lib\$(TargetFileName)"</Command>
+      <Message>Copying $(TargetFileName) to D:\e\static_lib</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

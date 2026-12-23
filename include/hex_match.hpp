@@ -713,7 +713,9 @@ namespace details
     template <typename F>
     inline constexpr bool is_filter_v =
         std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, const std::uint8_t*, std::size_t> ||
-        std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, const std::uint8_t*>;
+        std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, const std::uint8_t*> ||
+        std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, std::ptrdiff_t, std::size_t> ||
+        std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, std::ptrdiff_t>;
 
     template <typename F>
     static constexpr bool notify(F&& filter, const std::uint8_t* pos, std::size_t nth) noexcept
@@ -724,9 +726,16 @@ namespace details
             return static_cast<bool>(std::invoke(filter, pos, nth));
         } else if constexpr (std::is_invocable_r_v<bool, F&, const std::uint8_t*>) {
             return static_cast<bool>(std::invoke(filter, pos));
+        } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t, std::size_t>) {
+            return static_cast<bool>(std::invoke(
+                filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos)), nth));
+        } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t>) {
+            return static_cast<bool>(std::invoke(
+                filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos))));
         } else {
             static_assert(is_no_filter_v<F>,
-                          "filter must be callable as bool(const std::uint8_t*, std::size_t) or bool(const std::uint8_t*)");
+                          "filter must be callable as bool(const std::uint8_t*, std::size_t), "
+                          "bool(const std::uint8_t*), or bool(std::ptrdiff_t, std::size_t)");
             return false;
         }
     }
@@ -767,6 +776,29 @@ namespace details
         auto* first = to_byte_ptr(std::data(range));
         const std::size_t bytes = std::size(range) * sizeof(std::remove_pointer_t<decltype(std::data(range))>);
         return { first, bytes };
+    }
+
+    template <typename T>
+    static inline std::intptr_t to_intptr(T value) noexcept
+    {
+        if constexpr (std::is_pointer_v<T>) {
+            return reinterpret_cast<std::intptr_t>(value);
+        } else if constexpr (std::is_integral_v<T>) {
+            static_assert(sizeof(T) == sizeof(std::intptr_t),
+                          "to_intptr: integral type must be pointer-sized");
+            return static_cast<std::intptr_t>(value);
+        }
+    }
+
+    template <typename T>
+    static T from_byte_ptr(std::uint8_t* p) noexcept
+    {
+        static_assert(is_addr_v<T>, "address must be a pointer or an integer");
+        if constexpr (std::is_pointer_v<T>) {
+            return reinterpret_cast<T>(p);
+        } else {
+            return static_cast<T>(reinterpret_cast<std::uintptr_t>(p));
+        }
     }
 
     template <typename T>
@@ -1012,17 +1044,6 @@ namespace details
             return false;
         }
     };
-
-    template <typename T>
-    static T from_byte_ptr(std::uint8_t* p) noexcept
-    {
-        static_assert(is_addr_v<T>, "address must be a pointer or an integer");
-        if constexpr (std::is_pointer_v<T>) {
-            return reinterpret_cast<T>(p);
-        } else {
-            return static_cast<T>(reinterpret_cast<std::uintptr_t>(p));
-        }
-    }
 
     template <typename T> struct simd_traits;
 

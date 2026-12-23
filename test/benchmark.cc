@@ -68,6 +68,9 @@ static bool is_mode_supported(match_mode mode) noexcept
 #if HEXMATCH_HAS_AVX512
         case match_mode::avx512: return details::cpu_ok<details::avx512>();
 #endif
+#if HEXMATCH_HAS_NEON
+        case match_mode::neon:   return details::cpu_ok<details::neon>();
+#endif
         default:                 return false;
     }
 }
@@ -113,6 +116,9 @@ BENCHMARK_TEMPLATE(BM_ours, match_mode::sse41)->Name("ours/sse41")->Unit(benchma
 #endif
 #if HEXMATCH_HAS_AVX2
 BENCHMARK_TEMPLATE(BM_ours, match_mode::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+#endif
+#if HEXMATCH_HAS_NEON
+BENCHMARK_TEMPLATE(BM_ours, match_mode::neon)->Name("ours/neon")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 
 BENCHMARK_MAIN();

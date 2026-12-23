@@ -27,6 +27,7 @@ namespace
             case match_mode::sse41:       return "sse41";
             case match_mode::avx2:        return "avx2";
             case match_mode::avx512:      return "avx512";
+            case match_mode::neon:        return "neon";
         }
         return "unknown";
     }
@@ -274,11 +275,16 @@ int main()
 
         verify_mode(match_mode::auto_select);
         verify_mode(match_mode::scalar);
+#if HEXMATCH_HAS_SSE2
         verify_mode(match_mode::sse2);
+#endif
         if (details::cpu_ok<details::sse41>()) verify_mode(match_mode::sse41);
         if (details::cpu_ok<details::avx2>())  verify_mode(match_mode::avx2);
 #if HEXMATCH_HAS_AVX512
         if (details::cpu_ok<details::avx512>()) verify_mode(match_mode::avx512);
+#endif
+#if HEXMATCH_HAS_NEON
+        if (details::cpu_ok<details::neon>()) verify_mode(match_mode::neon);
 #endif
     }
 

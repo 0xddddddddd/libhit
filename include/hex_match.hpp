@@ -173,7 +173,39 @@
 #include <memory>
 #include <type_traits>
 #include <assert.h>
-#include <immintrin.h>
+
+#if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
+#   define HEXMATCH_ARCH_X86 1
+#else
+#   define HEXMATCH_ARCH_X86 0
+#endif
+
+#if defined(_M_ARM64) || defined(__aarch64__)
+#   define HEXMATCH_ARCH_ARM64 1
+#else
+#   define HEXMATCH_ARCH_ARM64 0
+#endif
+
+#if defined(_M_ARM) || defined(__arm__)
+#   define HEXMATCH_ARCH_ARM32 1
+#else
+#   define HEXMATCH_ARCH_ARM32 0
+#endif
+
+#if HEXMATCH_ARCH_X86
+#   include <immintrin.h>
+#elif HEXMATCH_ARCH_ARM64 || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#   include <arm_neon.h>
+#endif
+
+#if defined(_MSC_VER) && (HEXMATCH_ARCH_ARM64 || HEXMATCH_ARCH_ARM32)
+#   include <intrin.h>
+#endif
+
+#if defined(__linux__) && HEXMATCH_ARCH_ARM32
+#   include <sys/auxv.h>
+#   include <asm/hwcap.h>
+#endif
 
 #ifdef _WIN32
 #   define WIN32_LEAN_AND_MEAN
@@ -181,8 +213,11 @@
 #       define NOMINMAX
 #   endif
 #   include <windows.h>
-#   if defined(__GNUC__) || defined(__clang__)
+#   if HEXMATCH_ARCH_X86 && (defined(__GNUC__) || defined(__clang__))
 #       include <cpuid.h>
+#   endif
+#   ifndef PF_ARM_NEON_INSTRUCTIONS_AVAILABLE
+#       define PF_ARM_NEON_INSTRUCTIONS_AVAILABLE 19
 #   endif
 #   ifndef PF_SSE4_1_INSTRUCTIONS_AVAILABLE
 #       define PF_SSE4_1_INSTRUCTIONS_AVAILABLE 37
@@ -212,8 +247,24 @@
 #endif
 
 // Define HEXMATCH_ENABLE_ALL_SIMD before including this header to force-enable
-// SSE4.1, AVX2, and AVX-512 code paths regardless of compiler ISA flags.
-#if defined(HEXMATCH_ENABLE_ALL_SIMD)
+// SSE4.1, AVX2, and AVX-512 code paths on x86 regardless of compiler ISA flags.
+#ifndef HEXMATCH_HAS_SSE2
+#   if HEXMATCH_ARCH_X86 && (defined(_MSC_VER) || defined(__SSE2__) || defined(__x86_64__))
+#       define HEXMATCH_HAS_SSE2 1
+#   else
+#       define HEXMATCH_HAS_SSE2 0
+#   endif
+#endif
+
+#ifndef HEXMATCH_HAS_NEON
+#   if HEXMATCH_ARCH_ARM64 || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#       define HEXMATCH_HAS_NEON 1
+#   else
+#       define HEXMATCH_HAS_NEON 0
+#   endif
+#endif
+
+#if defined(HEXMATCH_ENABLE_ALL_SIMD) && HEXMATCH_ARCH_X86
 #   ifndef HEXMATCH_HAS_SSE41
 #       define HEXMATCH_HAS_SSE41 1
 #   endif
@@ -225,7 +276,7 @@
 #   endif
 #else
 #   ifndef HEXMATCH_HAS_SSE41
-#       if (defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__)
+#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__))
 #           define HEXMATCH_HAS_SSE41 1
 #       else
 #           define HEXMATCH_HAS_SSE41 0
@@ -233,7 +284,7 @@
 #   endif
 
 #   ifndef HEXMATCH_HAS_AVX2
-#       if (defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__)
+#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__))
 #           define HEXMATCH_HAS_AVX2 1
 #       else
 #           define HEXMATCH_HAS_AVX2 0
@@ -241,7 +292,7 @@
 #   endif
 
 #   ifndef HEXMATCH_HAS_AVX512
-#       if (defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__))
+#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__)))
 #           define HEXMATCH_HAS_AVX512 1
 #       else
 #           define HEXMATCH_HAS_AVX512 0
@@ -372,6 +423,7 @@ enum class match_mode
     sse41,
     avx2,
     avx512,
+    neon,
 };
 
 struct as_address
@@ -667,36 +719,67 @@ namespace details
     // ---------------------------------------------------------------------
     static inline bool cpu_sse41()
     {
-#ifdef _WIN32
+#if HEXMATCH_ARCH_X86
+#   ifdef _WIN32
         return IsProcessorFeaturePresent(PF_SSE4_1_INSTRUCTIONS_AVAILABLE);
-#else
+#   else
         return __builtin_cpu_supports("sse4.1");
+#   endif
+#else
+        return false;
 #endif
     }
 
     static inline bool cpu_avx2()
     {
-#ifdef _WIN32
+#if HEXMATCH_ARCH_X86
+#   ifdef _WIN32
         return IsProcessorFeaturePresent(PF_AVX2_INSTRUCTIONS_AVAILABLE);
-#else
+#   else
         return __builtin_cpu_supports("avx2");
+#   endif
+#else
+        return false;
 #endif
     }
 
     // Our avx512 path needs AVX512BW (_mm512_cmpeq_epi8_mask), so checking F alone is not enough
     static inline bool cpu_avx512()
     {
-#ifdef _WIN32
+#if HEXMATCH_ARCH_X86
+#   ifdef _WIN32
         // Windows has no PF_ constant for BW; query cpuid leaf 7, EBX bit 30 (AVX512BW)
         int r[4];
-#ifdef _MSC_VER
+#       ifdef _MSC_VER
         __cpuidex(r, 7, 0);
-#else
+#       else
         __cpuid_count(7, 0, r[0], r[1], r[2], r[3]);
-#endif
+#       endif
         return IsProcessorFeaturePresent(PF_AVX512F_INSTRUCTIONS_AVAILABLE) && ((r[1] >> 30) & 1);
-#else
+#   else
         return __builtin_cpu_supports("avx512f") && __builtin_cpu_supports("avx512bw");
+#   endif
+#else
+        return false;
+#endif
+    }
+
+    static inline bool cpu_neon() noexcept
+    {
+#if HEXMATCH_ARCH_ARM64
+        return true;
+#elif HEXMATCH_ARCH_ARM32
+#   ifdef _WIN32
+        return IsProcessorFeaturePresent(PF_ARM_NEON_INSTRUCTIONS_AVAILABLE) != 0;
+#   elif defined(__linux__) && defined(AT_HWCAP) && defined(HWCAP_NEON)
+        return (getauxval(AT_HWCAP) & HWCAP_NEON) != 0;
+#   elif defined(__ARM_NEON) || defined(__ARM_NEON__)
+        return true;
+#   else
+        return false;
+#   endif
+#else
+        return false;
 #endif
     }
 
@@ -705,13 +788,15 @@ namespace details
     struct sse41 {};
     struct avx2 {};
     struct avx512 {};
+    struct neon {};
 
     template <typename T> inline bool cpu_ok();
     template <> inline bool cpu_ok<scalar>() { return true; }
-    template <> inline bool cpu_ok<sse2>() { return true; }
+    template <> inline bool cpu_ok<sse2>() { return HEXMATCH_HAS_SSE2 != 0; }
     template <> inline bool cpu_ok<sse41>() { return cpu_sse41(); }
     template <> inline bool cpu_ok<avx2>() { return cpu_avx2(); }
     template <> inline bool cpu_ok<avx512>() { return cpu_avx512(); }
+    template <> inline bool cpu_ok<neon>() { return cpu_neon(); }
 
     static inline match_mode detect_best_mode() noexcept
     {
@@ -725,7 +810,12 @@ namespace details
 #if HEXMATCH_HAS_SSE41
             if (cpu_ok<sse41>())  return match_mode::sse41;
 #endif
-            if (cpu_ok<sse2>())  return match_mode::sse2;
+#if HEXMATCH_HAS_SSE2
+            if (cpu_ok<sse2>())   return match_mode::sse2;
+#endif
+#if HEXMATCH_HAS_NEON
+            if (cpu_ok<neon>())   return match_mode::neon;
+#endif
             return match_mode::scalar;
         }();
         return best;
@@ -844,7 +934,7 @@ namespace details
 
     template <typename T>
     constexpr inline T block_length(T x) noexcept { return (x + (sizeof(T) - 1)) & ~(sizeof(T) - 1); }
-    constexpr inline std::uint16_t is_anchor(std::uint16_t w) noexcept { return HIBYTE(w) == 0xFF; }
+    constexpr inline bool is_anchor(std::uint16_t w) noexcept { return HIBYTE(w) == 0xFF; }
 
     inline constexpr auto byte_weight = [] () consteval {
         std::array<std::uint8_t, 256> w{};
@@ -858,6 +948,7 @@ namespace details
                                              std::size_t step,
                                              std::uint8_t v) noexcept
     {
+#if HEXMATCH_HAS_SSE2
         const __m128i needle = _mm_set1_epi8(static_cast<char>(v));
         __m128i acc = _mm_setzero_si128();
         for (std::size_t c = 0; c < 8; ++c) {
@@ -868,6 +959,35 @@ namespace details
         }
         const __m128i sum = _mm_sad_epu8(acc, _mm_setzero_si128());
         return static_cast<std::uint32_t>(_mm_cvtsi128_si32(sum) + _mm_cvtsi128_si32(_mm_srli_si128(sum, 8)));
+#elif HEXMATCH_HAS_NEON
+        const uint8x16_t needle = vdupq_n_u8(v);
+        uint8x16_t acc = vdupq_n_u8(0);
+        for (std::size_t c = 0; c < 8; ++c) {
+            const std::uint8_t* p = start + c * step;
+            for (int k = 0; k < 8; ++k) {
+                // vceqq_u8 yields 0xFF (-1) on match, 0x00 on mismatch; subtracting adds 1 per match.
+                // Max per lane is 8 * 8 = 64, well below 255.
+                acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p + k * 16), needle));
+            }
+        }
+#   if HEXMATCH_ARCH_ARM64
+        return static_cast<std::uint32_t>(vaddlvq_u8(acc));
+#   else
+        const uint16x8_t s16 = vpaddlq_u8(acc);
+        const uint32x4_t s32 = vpaddlq_u16(s16);
+        const uint64x2_t s64 = vpaddlq_u32(s32);
+        return static_cast<std::uint32_t>(vgetq_lane_u64(s64, 0) + vgetq_lane_u64(s64, 1));
+#   endif
+#else
+        std::uint32_t count = 0;
+        for (std::size_t c = 0; c < 8; ++c) {
+            const std::uint8_t* p = start + c * step;
+            for (std::size_t k = 0; k < 128; ++k) {
+                count += (p[k] == v) ? 1u : 0u;
+            }
+        }
+        return count;
+#endif
     }
 
     static inline bool select_anchors(const std::uint8_t* start, const std::uint8_t* end,
@@ -879,9 +999,9 @@ namespace details
         if (first_it == words.end())
             return true;
 
-        auto rev = words | std::views::reverse;
         std::size_t first = static_cast<std::size_t>(first_it - words.begin());
-        std::size_t last = words.size() - 1 - static_cast<std::size_t>(std::ranges::find_if(rev, is_anchor) - rev.begin());
+        auto last_it = std::ranges::find_if(words.rbegin(), words.rend(), is_anchor);
+        std::size_t last = words.size() - 1 - static_cast<std::size_t>(last_it - words.rbegin());
         prev_off = first;
         next_off = last;
 
@@ -926,9 +1046,8 @@ namespace details
             }
         }
 
-        const auto [lo, hi] = std::ranges::minmax(best0, best1);
-        prev_off = lo;
-        next_off = hi;
+        prev_off = std::min(best0, best1);
+        next_off = std::max(best0, best1);
         return false;
     }
 
@@ -1023,6 +1142,7 @@ namespace details
     template <> struct mode_traits<sse41> { using type = sse41; };
     template <> struct mode_traits<avx2> { using type = avx2; };
     template <> struct mode_traits<avx512> { using type = avx512; };
+    template <> struct mode_traits<neon> { using type = neon; };
 
     template <typename T>
     inline constexpr bool is_text_v = std::is_convertible_v<const T&, std::string_view>;
@@ -1106,6 +1226,7 @@ namespace details
         }
     };
 
+#if HEXMATCH_HAS_SSE2
     template <> struct simd_traits<sse2>
     {
         using type = __m128i;
@@ -1138,6 +1259,71 @@ namespace details
             return _mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(_mm_xor_si128(mem, pat), mask), _mm_setzero_si128())) == 0xFFFF;
         }
     };
+#endif
+
+#if HEXMATCH_HAS_NEON
+    template <> struct simd_traits<neon>
+    {
+        using type = uint8x16_t;
+        using mask_type = std::uint16_t;
+
+        static constexpr std::size_t block = sizeof(type);
+        static inline type cmpeq(type a, type b) noexcept { return vceqq_u8(a, b); }
+        static inline type band(type a, type b) noexcept { return vandq_u8(a, b); }
+        static inline type bor(type a, type b) noexcept { return vorrq_u8(a, b); }
+        static inline mask_type movemask(type a) noexcept
+        {
+            alignas(16) static constexpr std::uint8_t weights[16] = {
+                1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128
+            };
+            const uint8x16_t masked = vandq_u8(a, vld1q_u8(weights));
+#if HEXMATCH_ARCH_ARM64
+            const std::uint8_t lo = vaddv_u8(vget_low_u8(masked));
+            const std::uint8_t hi = vaddv_u8(vget_high_u8(masked));
+#else
+            uint8x8_t lo_v = vpadd_u8(vget_low_u8(masked), vget_low_u8(masked));
+            lo_v = vpadd_u8(lo_v, lo_v);
+            lo_v = vpadd_u8(lo_v, lo_v);
+            uint8x8_t hi_v = vpadd_u8(vget_high_u8(masked), vget_high_u8(masked));
+            hi_v = vpadd_u8(hi_v, hi_v);
+            hi_v = vpadd_u8(hi_v, hi_v);
+            const std::uint8_t lo = vget_lane_u8(lo_v, 0);
+            const std::uint8_t hi = vget_lane_u8(hi_v, 0);
+#endif
+            return static_cast<mask_type>(static_cast<std::uint16_t>(lo) | (static_cast<std::uint16_t>(hi) << 8));
+        }
+        static inline bool testz(type a) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vmaxvq_u8(a) == 0;
+#else
+            const uint32x4_t v = vreinterpretq_u32_u8(a);
+            const uint32x2_t o = vorr_u32(vget_low_u32(v), vget_high_u32(v));
+            return vget_lane_u32(vpmax_u32(o, o), 0) == 0;
+#endif
+        }
+        static inline type set1(std::uint8_t v) noexcept { return vdupq_n_u8(v); }
+        static inline type load(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline type load_aligned(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline mask_type cmpeq_mask(type a, type b) noexcept
+        {
+            return movemask(vceqq_u8(a, b));
+        }
+        static inline mask_type cmpeq_mask(type a, type b, type c, type d) noexcept
+        {
+            return movemask(vandq_u8(vceqq_u8(a, b), vceqq_u8(c, d)));
+        }
+        static inline bool equal(type a, type b) noexcept
+        {
+            return cmpeq_mask(a, b) == 0xFFFF;
+        }
+        static inline bool match(type mem, type pat, type mask) noexcept
+        {
+            return testz(vandq_u8(veorq_u8(mem, pat), mask));
+        }
+    };
+#endif
 
 #if HEXMATCH_HAS_SSE41
     template <> struct simd_traits<sse41> : simd_traits<sse2>
@@ -1375,7 +1561,16 @@ namespace details
 
         static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
         {
+#if HEXMATCH_ARCH_X86
             _mm_prefetch(reinterpret_cast<const char*>(cursor + distance), _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(cursor + distance, 0, 3);
+#elif defined(_MSC_VER) && (HEXMATCH_ARCH_ARM64 || HEXMATCH_ARCH_ARM32)
+            __prefetch(cursor + distance);
+#else
+            (void)cursor;
+            (void)distance;
+#endif
         }
 
         /*
@@ -1442,6 +1637,7 @@ namespace details
         }
     };
 
+#if HEXMATCH_HAS_SSE2
     // SSE2 / SSE4.1 (4 x 16B = 64B)
     template <typename T>
     struct scan_traits_sse
@@ -1493,8 +1689,67 @@ namespace details
     };
 
     template <> struct scan_traits<sse2> : scan_traits_sse<sse2> {};
+#endif
 #if HEXMATCH_HAS_SSE41
     template <> struct scan_traits<sse41> : scan_traits_sse<sse41> {};
+#endif
+#if HEXMATCH_HAS_NEON
+    // NEON (4 x 16B = 64B)
+    template <>
+    struct scan_traits<neon>
+    {
+        using traits = simd_traits<neon>;
+        using vec_t = typename traits::type;
+        static constexpr std::size_t stride = 64;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 2048;       // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;       // L2
+            if (bytes <= 64u * 1024 * 1024)  return 16384;      // L3
+            return 8192;                                        // DRAM
+        }
+
+        static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(cursor + distance, 0, 3);
+#elif defined(_MSC_VER)
+            __prefetch(cursor + distance);
+#else
+            (void)cursor;
+            (void)distance;
+#endif
+        }
+
+        static HEXMATCH_FORCEINLINE bool cmpeq_mask(const std::uint8_t* p0,
+                                                    const std::uint8_t* p1,
+                                                    vec_t v0,
+                                                    vec_t v1) noexcept
+        {
+            const auto h01 = traits::bor(traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
+                                                      traits::cmpeq(traits::load(p1 + 0), v1)),
+                                         traits::band(traits::cmpeq(traits::load(p0 + 16), v0),
+                                                      traits::cmpeq(traits::load(p1 + 16), v1)));
+            const auto h23 = traits::bor(traits::band(traits::cmpeq(traits::load(p0 + 32), v0),
+                                                      traits::cmpeq(traits::load(p1 + 32), v1)),
+                                         traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
+                                                      traits::cmpeq(traits::load(p1 + 48), v1)));
+
+            return !traits::testz(traits::bor(h01, h23));
+        }
+
+        static HEXMATCH_FORCEINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+                                                               const std::uint8_t* p1,
+                                                               vec_t v0,
+                                                               vec_t v1) noexcept
+        {
+            return static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 0), v0, traits::load(p1 + 0), v1))
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 16), v0, traits::load(p1 + 16), v1)) << 16)
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 32), v0, traits::load(p1 + 32), v1)) << 32)
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 48), v0, traits::load(p1 + 48), v1)) << 48);
+        }
+    };
 #endif
 
 #if HEXMATCH_HAS_AVX2
@@ -1781,7 +2036,9 @@ namespace details
         switch (mode)
         {
             case match_mode::scalar: return dispatch(std::type_identity<scalar>{});
+#if HEXMATCH_HAS_SSE2
             case match_mode::sse2:   return dispatch(std::type_identity<sse2>{});
+#endif
 #if HEXMATCH_HAS_SSE41
             case match_mode::sse41:  return dispatch(std::type_identity<sse41>{});
 #endif
@@ -1790,6 +2047,9 @@ namespace details
 #endif
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512: return dispatch(std::type_identity<avx512>{});
+#endif
+#if HEXMATCH_HAS_NEON
+            case match_mode::neon:   return dispatch(std::type_identity<neon>{});
 #endif
             default: break;
         }

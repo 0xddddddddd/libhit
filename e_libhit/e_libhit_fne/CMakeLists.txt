@@ -26,6 +26,9 @@ if(MSVC)
     set_property(TARGET e_libhit_fne PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/e_libhit_fne.cc" PROPERTIES
+        COMPILE_OPTIONS "/source-charset:utf-8;/execution-charset:gbk"
+    )
     target_link_options(e_libhit_fne PRIVATE
         $<$<CONFIG:Release>:/INCREMENTAL:NO>
     )

@@ -79,8 +79,23 @@ jobs:
       - name: Save build metadata
         shell: pwsh
         run: |
-          "- **e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}.zip** (``${{ matrix.configuration }}|${{ matrix.platform }}|${{ matrix.toolset }}``): ${{ steps.cmake_info.outputs.generator }} / ${{ steps.cmake_info.outputs.compiler }}" |
-            Set-Content -Path "dist\e_libhit\build-info-${{ matrix.toolset }}.md" -Encoding utf8
+          $buildDate = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'")
+          $commitHash = (git rev-parse --short HEAD).Trim()
+          $commitFull = (git rev-parse HEAD).Trim()
+          $commitMsg  = (git log -1 --pretty=%s).Trim()
+          $repoUrl    = "${{ github.server_url }}/${{ github.repository }}"
+          $runUrl     = "$repoUrl/actions/runs/${{ github.run_id }}"
+
+          @"
+          ### e_libhit-windows-${{ matrix.arch }}-${{ matrix.toolset }}.zip
+          - **Configuration**: ``${{ matrix.configuration }}|${{ matrix.platform }}|${{ matrix.toolset }}``
+          - **Build Tools**: ${{ steps.cmake_info.outputs.generator }} / ${{ steps.cmake_info.outputs.compiler }}
+          - **Build Date**: $buildDate
+          - **Branch / Ref**: ``${{ github.ref_name }}``
+          - **Commit**: [``$commitHash``]($repoUrl/commit/$commitFull) — $commitMsg
+          - **Repository**: $repoUrl
+          - **Workflow Run**: $runUrl
+          "@ | Set-Content -Path "dist\e_libhit\build-info-${{ matrix.toolset }}.md" -Encoding utf8
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
@@ -120,7 +135,10 @@ jobs:
           {
             echo "## Windows Builds (E-Language Library)"
             echo ""
-            cat artifacts/e_libhit-windows-x86-*/build-info-*.md | sort
+            for f in $(ls artifacts/e_libhit-windows-x86-*/build-info-*.md | sort); do
+              cat "$f"
+              echo ""
+            done
           } > release_notes.md
           cat release_notes.md
 

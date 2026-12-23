@@ -22,6 +22,9 @@ if(MSVC)
     set_property(TARGET e_libhit_static PROPERTY
         MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
     )
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/e_libhit_static.cc" PROPERTIES
+        COMPILE_OPTIONS "/source-charset:utf-8;/execution-charset:gbk"
+    )
 endif()
 
 set_target_properties(e_libhit_static PROPERTIES

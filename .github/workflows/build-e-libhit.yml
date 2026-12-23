@@ -10,7 +10,7 @@ on:
       - "e_libhit/**"
       - "include/hex_match.hpp"
       - "third-party/e/**"
-      - "vsprojects/e/**"
+      - "CMakeLists.txt"
       - ".github/workflows/build-e-libhit.yml"
     tags:
       - "v*"
@@ -19,7 +19,7 @@ on:
       - "e_libhit/**"
       - "include/hex_match.hpp"
       - "third-party/e/**"
-      - "vsprojects/e/**"
+      - "CMakeLists.txt"
       - ".github/workflows/build-e-libhit.yml"
   workflow_dispatch:
 
@@ -41,73 +41,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
-      - name: Setup MSBuild
-        uses: microsoft/setup-msbuild@v3
-
-      - name: Detect installed MSVC PlatformToolset
-        id: toolset
+      - name: Configure CMake
         shell: pwsh
         run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-          $msbuildTargets = Join-Path $vsPath "MSBuild\Microsoft\VC"
+          cmake -S . -B build -A ${{ matrix.platform }} `
+            -DLIBHIT_BUILD_E=ON `
+            -DLIBHIT_BUILD_TESTS=OFF `
+            -DLIBHIT_BUILD_PYTHON=OFF
 
-          # Always use the newest installed MSVC toolset for C++20 support.
-          $toolsets = Get-ChildItem -Path $msbuildTargets -Recurse -Filter "Microsoft.Cpp.VCTools.*.props" |
-            ForEach-Object {
-              if ($_.Name -match '\.(v\d+)\.default\.props$') { $Matches[1] }
-            } | Sort-Object -Unique -Descending
-
-          if ($toolsets.Count -gt 0) {
-            $selected = $toolsets[0]
-          } else {
-            # Fallback to VS version mapping
-            $ver = & $vswhere -latest -property installationVersion
-            if ($ver -like "18.*") { $selected = "v145" }
-            elseif ($ver -like "17.*") { $selected = "v143" }
-            else { $selected = "v142" }
-          }
-
-          Write-Host "Using PlatformToolset: $selected (available: $($toolsets -join ', '))"
-          "name=$selected" >> $env:GITHUB_OUTPUT
-
-      - name: Build e_libhit_static
+      - name: Build e_libhit targets
         shell: pwsh
         run: |
-          msbuild vsprojects\e\e_libhit_static\e_libhit_static.vcxproj `
-            /t:Rebuild `
-            /p:Configuration=${{ matrix.configuration }} `
-            /p:Platform=${{ matrix.platform }} `
-            /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
-            /p:LanguageStandard=stdcpp20 `
-            /p:WindowsTargetPlatformVersion=10.0 `
-            /p:PostBuildEventUseInBuild=false `
-            /m
-
-      - name: Build e_libhit_fne
-        shell: pwsh
-        run: |
-          msbuild vsprojects\e\e_libhit_fne\e_libhit_fne.vcxproj `
-            /t:Build `
-            /p:Configuration=${{ matrix.configuration }} `
-            /p:Platform=${{ matrix.platform }} `
-            /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
-            /p:LanguageStandard=stdcpp20 `
-            /p:WindowsTargetPlatformVersion=10.0 `
-            /p:PostBuildEventUseInBuild=false `
-            /p:BuildProjectReferences=false `
-            /m
+          cmake --build build --config ${{ matrix.configuration }} --target e_libhit_static e_libhit_fne
 
       - name: Collect artifacts
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist\e_libhit | Out-Null
-          $fne = Get-ChildItem -Path . -Recurse -Filter "e_libhit.fne" | Where-Object { $_.FullName -notmatch '\\dist\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          $lib = Get-ChildItem -Path . -Recurse -Filter "e_libhit_static.lib" | Where-Object { $_.FullName -notmatch '\\dist\\' } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-          if (-not $fne) { throw "e_libhit.fne not found" }
-          if (-not $lib) { throw "e_libhit_static.lib not found" }
-          Copy-Item $fne.FullName dist\e_libhit\
-          Copy-Item $lib.FullName dist\e_libhit\
+          Copy-Item "build\e_libhit\${{ matrix.configuration }}\e_libhit.fne" dist\e_libhit\
+          Copy-Item "build\e_libhit\${{ matrix.configuration }}\e_libhit_static.lib" dist\e_libhit\
           Get-ChildItem dist\e_libhit
 
       - name: Upload artifacts
@@ -124,7 +76,7 @@ jobs:
 
       - name: Publish to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v3.1.0
+        uses: softprops/action-gh-release@v2
         with:
           files: e_libhit-windows-${{ matrix.arch }}.zip
           generate_release_notes: true

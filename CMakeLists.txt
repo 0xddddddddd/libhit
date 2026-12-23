@@ -23,6 +23,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 
 option(LIBHIT_BUILD_PYTHON "Build Python extension module" OFF)
+option(LIBHIT_BUILD_E "Build E-language support library (Windows only)" OFF)
 option(LIBHIT_BUILD_TESTS "Build examples, tests, and benchmark" ON)
 option(LIBHIT_MARCH_NATIVE "Enable -march=native on non-MSVC compilers" ON)
 
@@ -94,4 +95,12 @@ endif()
 
 if(LIBHIT_BUILD_PYTHON)
     add_subdirectory(python_hit)
+endif()
+
+if(LIBHIT_BUILD_E)
+    if(WIN32)
+        add_subdirectory(e_libhit)
+    else()
+        message(WARNING "LIBHIT_BUILD_E is only supported on Windows; skipping e_libhit targets.")
+    endif()
 endif()

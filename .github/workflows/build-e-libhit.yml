@@ -52,15 +52,13 @@ jobs:
           $vsPath = & $vswhere -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $msbuildTargets = Join-Path $vsPath "MSBuild\Microsoft\VC"
 
-          # Prefer v142 to match the vcxproj files if installed; otherwise fall back to newest available.
+          # Always use the newest installed MSVC toolset for C++20 support.
           $toolsets = Get-ChildItem -Path $msbuildTargets -Recurse -Filter "Microsoft.Cpp.VCTools.*.props" |
             ForEach-Object {
               if ($_.Name -match '\.(v\d+)\.default\.props$') { $Matches[1] }
             } | Sort-Object -Unique -Descending
 
-          if ($toolsets -contains "v142") {
-            $selected = "v142"
-          } elseif ($toolsets.Count -gt 0) {
+          if ($toolsets.Count -gt 0) {
             $selected = $toolsets[0]
           } else {
             # Fallback to VS version mapping
@@ -81,7 +79,9 @@ jobs:
             /p:Configuration=${{ matrix.configuration }} `
             /p:Platform=${{ matrix.platform }} `
             /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
+            /p:LanguageStandard=stdcpp20 `
             /p:WindowsTargetPlatformVersion=10.0 `
+            /p:PostBuildEventUseInBuild=false `
             /m
 
       - name: Build e_libhit_fne
@@ -92,7 +92,10 @@ jobs:
             /p:Configuration=${{ matrix.configuration }} `
             /p:Platform=${{ matrix.platform }} `
             /p:PlatformToolset=${{ steps.toolset.outputs.name }} `
+            /p:LanguageStandard=stdcpp20 `
             /p:WindowsTargetPlatformVersion=10.0 `
+            /p:PostBuildEventUseInBuild=false `
+            /p:BuildProjectReferences=false `
             /m
 
       - name: Collect artifacts

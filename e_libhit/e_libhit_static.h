@@ -44,6 +44,8 @@
 extern "C" {
 #endif
 
+INT WINAPI libhit_ProcessNotifyLib(INT msg, DWORD param1, DWORD param2);
+
 void libhit_parser_pattern(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf);
 
 void libhit_search_pattern_auto(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf);

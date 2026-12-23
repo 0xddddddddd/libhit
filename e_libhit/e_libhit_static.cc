@@ -45,6 +45,17 @@ namespace libhit
     }
 }
 
+INT WINAPI libhit_ProcessNotifyLib(INT msg, DWORD /*param1*/, DWORD /*param2*/)
+{
+    switch (msg) {
+        case NL_SYS_NOTIFY_FUNCTION:
+        case NL_FREE_LIB_DATA:
+            return NR_OK;
+        default:
+            return NR_ERR;
+    }
+}
+
 void libhit_parser_pattern(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg_inf)
 {
     struct parser_pattern_args

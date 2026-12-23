@@ -211,22 +211,42 @@
 #   define HEXMATCH_NOINLINE
 #endif
 
-#if (defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__)
-#   define HEXMATCH_HAS_SSE41 1
+// Define HEXMATCH_ENABLE_ALL_SIMD before including this header to force-enable
+// SSE4.1, AVX2, and AVX-512 code paths regardless of compiler ISA flags.
+#if defined(HEXMATCH_ENABLE_ALL_SIMD)
+#   ifndef HEXMATCH_HAS_SSE41
+#       define HEXMATCH_HAS_SSE41 1
+#   endif
+#   ifndef HEXMATCH_HAS_AVX2
+#       define HEXMATCH_HAS_AVX2 1
+#   endif
+#   ifndef HEXMATCH_HAS_AVX512
+#       define HEXMATCH_HAS_AVX512 1
+#   endif
 #else
-#   define HEXMATCH_HAS_SSE41 0
-#endif
+#   ifndef HEXMATCH_HAS_SSE41
+#       if (defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__)
+#           define HEXMATCH_HAS_SSE41 1
+#       else
+#           define HEXMATCH_HAS_SSE41 0
+#       endif
+#   endif
 
-#if (defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__)
-#   define HEXMATCH_HAS_AVX2 1
-#else
-#   define HEXMATCH_HAS_AVX2 0
-#endif
+#   ifndef HEXMATCH_HAS_AVX2
+#       if (defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__)
+#           define HEXMATCH_HAS_AVX2 1
+#       else
+#           define HEXMATCH_HAS_AVX2 0
+#       endif
+#   endif
 
-#if (defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__))
-#   define HEXMATCH_HAS_AVX512 1
-#else
-#   define HEXMATCH_HAS_AVX512 0
+#   ifndef HEXMATCH_HAS_AVX512
+#       if (defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__))
+#           define HEXMATCH_HAS_AVX512 1
+#       else
+#           define HEXMATCH_HAS_AVX512 0
+#       endif
+#   endif
 #endif
 
 #ifndef CastSet
@@ -331,6 +351,17 @@ enum match_type
     match_constant,
     match_imm,
     match_address
+};
+
+enum class resolve_type
+{
+    address,
+    relative,
+    value,
+    offset,
+    bytes,
+    string,
+    relative_value
 };
 
 enum class match_mode
@@ -727,9 +758,19 @@ namespace details
         } else if constexpr (std::is_invocable_r_v<bool, F&, const std::uint8_t*>) {
             return static_cast<bool>(std::invoke(filter, pos));
         } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t, std::size_t>) {
+            if constexpr (std::is_pointer_v<std::remove_cvref_t<F>>) {
+                if (filter == nullptr) {
+                    return false;
+                }
+            }
             return static_cast<bool>(std::invoke(
                 filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos)), nth));
         } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t>) {
+            if constexpr (std::is_pointer_v<std::remove_cvref_t<F>>) {
+                if (filter == nullptr) {
+                    return false;
+                }
+            }
             return static_cast<bool>(std::invoke(
                 filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos))));
         } else {
@@ -891,26 +932,26 @@ namespace details
         return false;
     }
 
-    template <typename T = std::uint8_t*>
-    static inline T resolve_address(const std::uint8_t* pos, const as_address& spec = {}) noexcept
+    template <typename R = std::uint8_t*>
+    static inline R resolve_address(const std::uint8_t* pos, const as_address& spec = {}) noexcept
     {
-        return address_cast<T>(reinterpret_cast<std::uintptr_t>(pos) + spec.offset);
+        return address_cast<R>(reinterpret_cast<std::uintptr_t>(pos) + spec.offset);
     }
 
-    template <typename T = std::uint8_t*, typename V = std::int32_t>
-    static inline T resolve_relative(const std::uint8_t* pos, const as_relative<V>& spec) noexcept
+    template <typename R = std::uint8_t*, typename V = std::int32_t>
+    static inline R resolve_relative(const std::uint8_t* pos, const as_relative<V>& spec) noexcept
     {
         const auto base = reinterpret_cast<std::uintptr_t>(pos) + spec.offset;
         V disp{};
         std::memcpy(&disp, reinterpret_cast<const void*>(base + spec.disp_offset), sizeof(disp));
-        return address_cast<T>(
+        return address_cast<R>(
             base + spec.instr_size + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(disp)));
     }
 
-    template <typename Value>
-    static inline Value resolve_value(const std::uint8_t* pos, const as_value<Value>& spec) noexcept
+    template <typename R>
+    static inline R resolve_value(const std::uint8_t* pos, const as_value<R>& spec) noexcept
     {
-        Value v{};
+        R v{};
         std::memcpy(&v, pos + spec.offset, sizeof(v));
         return v;
     }
@@ -1757,43 +1798,53 @@ namespace details
     }
 }
 
-template <typename T = std::uint8_t*>
-static inline T resolve_result(const std::uint8_t* pos, const as_address& spec = {}) noexcept
+template <typename R = std::uint8_t*, typename T>
+    requires details::is_addr_v<T>
+static inline R resolve_result(T pos, const as_address& spec = {}) noexcept
 {
-    return details::resolve_address<T>(pos, spec);
+    return details::resolve_address<R>(details::to_byte_ptr(pos), spec);
 }
 
-template <typename T = std::uint8_t*, typename V = std::int32_t>
-static inline T resolve_result(const std::uint8_t* pos, const as_relative<V>& spec) noexcept
+template <typename R = std::uint8_t*, typename V = std::int32_t, typename T>
+    requires details::is_addr_v<T>
+static inline R resolve_result(T pos, const as_relative<V>& spec) noexcept
 {
-    return details::resolve_relative<T>(pos, spec);
+    return details::resolve_relative<R>(details::to_byte_ptr(pos), spec);
 }
 
-template <typename V>
-static inline V resolve_result(const std::uint8_t* pos, const as_value<V>& spec) noexcept
+template <typename V, typename T>
+    requires details::is_addr_v<T>
+static inline V resolve_result(T pos, const as_value<V>& spec) noexcept
 {
-    return details::resolve_value(pos, spec);
+    return details::resolve_value(details::to_byte_ptr(pos), spec);
 }
 
-static inline std::ptrdiff_t resolve_result(const std::uint8_t* pos, const as_offset& spec) noexcept
+template <typename T>
+    requires details::is_addr_v<T>
+static inline std::ptrdiff_t resolve_result(T pos, const as_offset& spec) noexcept
 {
-    return details::resolve_offset(pos, spec);
+    return details::resolve_offset(details::to_byte_ptr(pos), spec);
 }
 
-static inline std::span<const std::uint8_t> resolve_result(const std::uint8_t* pos, const as_bytes& spec) noexcept
+template <typename T>
+    requires details::is_addr_v<T>
+static inline std::span<const std::uint8_t> resolve_result(T pos, const as_bytes& spec) noexcept
 {
-    return details::resolve_bytes(pos, spec);
+    return details::resolve_bytes(details::to_byte_ptr(pos), spec);
 }
 
-static inline std::string_view resolve_result(const std::uint8_t* pos, const as_string& spec) noexcept
+template <typename T>
+    requires details::is_addr_v<T>
+static inline std::string_view resolve_result(T pos, const as_string& spec) noexcept
 {
-    return details::resolve_string(pos, spec);
+    return details::resolve_string(details::to_byte_ptr(pos), spec);
 }
 
-template <typename V, typename D = std::int32_t>
-static inline V resolve_result(const std::uint8_t* pos, const as_relative_value<V, D>& spec) noexcept
+template <typename V, typename D = std::int32_t, typename T>
+    requires details::is_addr_v<T>
+static inline V resolve_result(T pos, const as_relative_value<V, D>& spec) noexcept
 {
-    return details::resolve_relative_value(pos, spec);
+    return details::resolve_relative_value(details::to_byte_ptr(pos), spec);
 }
 
 template <typename T, typename K = std::string_view, typename R = void*, typename F = details::filter_default>

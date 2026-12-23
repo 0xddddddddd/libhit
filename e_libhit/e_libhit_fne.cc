@@ -1,336 +1,320 @@
-#define E_LIBHIT_BUILD_FNE 1
-#include "e_libhit_static.cc"
+ï»¿#include "e_libhit_static.h"
 
 #include <tchar.h>
 #include <iterator>
 
-#ifndef __COMPILE_FNR
+#ifndef E_TEXT
+#   define E_TEXT(text) _T(text)
+#endif
 
-#undef _WT
-#define _WT(text) const_cast<LPTSTR>(_T(text))
-#define E_DT(dt)  static_cast<DATA_TYPE>(dt)
+#ifndef E_DATA_TYPE
+#   define E_DATA_TYPE(dt)  static_cast<DATA_TYPE>(dt)
+#endif
 
-static ARG_INFO s_ArgCpuOk[] = {
-    { _WT("Ä£Ê½"), _WT("Òª¼ì²âµÄÆ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
+// ç‰¹å¾ç è§£æï¼šParserPattern
+static ARG_INFO s_arg_parser_pattern[] = {
+    { E_TEXT("ç‰¹å¾ç "), E_TEXT("åå…­è¿›åˆ¶ç‰¹å¾ç æ–‡æœ¬ï¼Œä¾‹å¦‚ \"48 8B ?? 5? ?9\"ï¼Œæ”¯æŒ ??ã€?ã€5?ã€?9 ç­‰é€šé…ç¬¦ã€‚"), 0, 0, E_DATA_TYPE(SDT_TEXT), 0, 0 },
+    { E_TEXT("ç¼“å†²åŒº"), E_TEXT("æå‰åˆ†é…å¥½å¤§å°çš„å˜é‡å­—èŠ‚é›†ï¼Œç”¨æ¥ä¿å­˜è§£æåçš„ç‰¹å¾ç æ•°æ®ï¼ˆæ¯ä¸ªå…ƒç´ å  2 å­—èŠ‚ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
 };
 
-static ARG_INFO s_ArgCompile[] = {
-    { _WT("ÌØÕ÷Âë"), _WT("Ê®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾£¬Ö§³Ö ?? / ? / 5? / ?9 Í¨Åä·û¼°µ¥×Ö·û×Ö½Ú£¨Èç \"48 8B ?? 5? ?9\"£©£¬ÖÁÉÙ°üº¬Ò»¸öÍêÕû×Ö½ÚÃªµã¡£"), 0, 0, E_DT(SDT_TEXT), 0, 0 },
+static ARG_INFO s_arg_search_pattern[] = {
+    { E_TEXT("æ•°æ®"), E_TEXT("è¦æœç´¢çš„å­—èŠ‚é›†æ•°æ®ã€‚åªè¯»è®¿é—®ï¼Œå°¾éƒ¨åŒºåŸŸä¼šè‡ªåŠ¨å®‰å…¨å¤„ç†ï¼Œä¸ä¼šè¶Šç•Œè¯»ã€‚"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
+    { E_TEXT("ç‰¹å¾ç "), E_TEXT("å¯ç›´æ¥ä¼ åå…­è¿›åˆ¶ç‰¹å¾ç æ–‡æœ¬ï¼ˆå¦‚ \"48 8B ?? 5? ?9\"ï¼Œè‡³å°‘åŒ…å«ä¸€ä¸ªå®Œæ•´å­—èŠ‚ï¼‰ï¼Œä¹Ÿå¯ä¼  ParserPattern è§£æå‡ºæ¥çš„å­—èŠ‚é›†ã€‚"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
+    { E_TEXT("åºå·"), E_TEXT("è¦å–ç¬¬å‡ æ¬¡å‘½ä¸­çš„ç»“æœï¼ˆä» 1 å¼€å§‹ï¼‰ï¼›å¡« 0 æ—¶æ”¹ç”±å›è°ƒå­ç¨‹åºå†³å®šä½•æ—¶åœæ­¢ã€‚é»˜è®¤ 1ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("åç§»"), E_TEXT("ç›¸å¯¹å‘½ä¸­ä½ç½®çš„å­—èŠ‚åç§»ï¼Œæœ€ç»ˆåœ¨â€œå‘½ä¸­ä½ç½® + åç§»â€å¤„å–å€¼ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("è¯»å–å®½åº¦"), E_TEXT("ä»…å½“ç»“æœç±»å‹ä¸º #HitResultConstant æ—¶ç”Ÿæ•ˆï¼ŒæŒ‡å®šè¯»å–å¤šå°‘å­—èŠ‚ï¼Œå¯é€‰ 1 / 2 / 4 / 8ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç»“æœç±»å‹"), E_TEXT("ç»“æœçš„è§£ææ–¹å¼ï¼š#HitResultConstantï¼ˆå¸¸é‡å€¼ï¼Œ0ï¼‰ã€#HitResultImmï¼ˆrel32 ç›¸å¯¹åœ°å€ï¼Œ1ï¼‰ã€#HitResultAddressï¼ˆå‘½ä¸­åœ°å€ï¼Œ2ï¼‰ã€‚é»˜è®¤ 2ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 2, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç»“æœå˜é‡"), E_TEXT("æ¥æ”¶ç»“æœçš„æ•´æ•°å‹ä¼ å€å˜é‡ï¼Œå‘½ä¸­åå†™å…¥å¯¹åº”çš„åœ°å€æˆ–æ•°å€¼ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_RECEIVE_VAR_OR_OTHER },
+    { E_TEXT("å›è°ƒå­ç¨‹åº"), E_TEXT("å¯é€‰çš„è¿‡æ»¤å›è°ƒï¼ŒåŸå‹ï¼šé€»è¾‘å‹ å­ç¨‹åº(å‘½ä¸­åç§», ç¬¬å‡ æ¬¡å‘½ä¸­)ã€‚è¿”å›çœŸç«‹å³åœæ­¢å¹¶é‡‡ç”¨è¿™æ¬¡å‘½ä¸­ï¼Œè¿”å›å‡ç»§ç»­å¾€åæ‰¾ã€‚"), 0, 0, E_DATA_TYPE(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
+    { E_TEXT("æœç´¢æ¨¡å¼"), E_TEXT("æŒ‡å®šæœç´¢æŒ‡ä»¤é›†ï¼š#HitModeAutoï¼ˆè‡ªåŠ¨ï¼Œ0ï¼‰ã€#HitModeScalarï¼ˆæ ‡é‡ï¼Œ1ï¼‰ã€#HitModeSse2ï¼ˆ2ï¼‰ã€#HitModeSse41ï¼ˆ3ï¼‰ã€#HitModeAvx2ï¼ˆ4ï¼‰ã€#HitModeAvx512ï¼ˆ5ï¼‰ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgFreePattern[] = {
-    { _WT("ÌØÕ÷Âë¾ä±ú"), _WT("ÓÉ¡°±àÒëÌØÕ÷Âë¡±·µ»ØµÄ¾ä±ú¡£´«Èë 0 »òÒÑÊÍ·Å¾ä±ú»á±»°²È«ºöÂÔ¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
+// æœç´¢ç‰¹å¾ç ï¼ˆè‡ªåŠ¨/å›ºå®šæŒ‡ä»¤é›†ç‰ˆæœ¬ï¼Œä¸å«â€œæœç´¢æ¨¡å¼â€å‚æ•°ï¼‰
+static ARG_INFO s_arg_search_pattern_fixed[] = {
+    { E_TEXT("æ•°æ®"), E_TEXT("è¦æœç´¢çš„å­—èŠ‚é›†æ•°æ®ã€‚åªè¯»è®¿é—®ï¼Œå°¾éƒ¨åŒºåŸŸä¼šè‡ªåŠ¨å®‰å…¨å¤„ç†ï¼Œä¸ä¼šè¶Šç•Œè¯»ã€‚"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
+    { E_TEXT("ç‰¹å¾ç "), E_TEXT("å¯ç›´æ¥ä¼ åå…­è¿›åˆ¶ç‰¹å¾ç æ–‡æœ¬ï¼ˆå¦‚ \"48 8B ?? 5? ?9\"ï¼Œè‡³å°‘åŒ…å«ä¸€ä¸ªå®Œæ•´å­—èŠ‚ï¼‰ï¼Œä¹Ÿå¯ä¼  ParserPattern è§£æå‡ºæ¥çš„å­—èŠ‚é›†ã€‚"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
+    { E_TEXT("åºå·"), E_TEXT("è¦å–ç¬¬å‡ æ¬¡å‘½ä¸­çš„ç»“æœï¼ˆä» 1 å¼€å§‹ï¼‰ï¼›å¡« 0 æ—¶æ”¹ç”±å›è°ƒå­ç¨‹åºå†³å®šä½•æ—¶åœæ­¢ã€‚é»˜è®¤ 1ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("åç§»"), E_TEXT("ç›¸å¯¹å‘½ä¸­ä½ç½®çš„å­—èŠ‚åç§»ï¼Œæœ€ç»ˆåœ¨â€œå‘½ä¸­ä½ç½® + åç§»â€å¤„å–å€¼ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("è¯»å–å®½åº¦"), E_TEXT("ä»…å½“ç»“æœç±»å‹ä¸º #HitResultConstant æ—¶ç”Ÿæ•ˆï¼ŒæŒ‡å®šè¯»å–å¤šå°‘å­—èŠ‚ï¼Œå¯é€‰ 1 / 2 / 4 / 8ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç»“æœç±»å‹"), E_TEXT("ç»“æœçš„è§£ææ–¹å¼ï¼š#HitResultConstantï¼ˆå¸¸é‡å€¼ï¼Œ0ï¼‰ã€#HitResultImmï¼ˆrel32 ç›¸å¯¹åœ°å€ï¼Œ1ï¼‰ã€#HitResultAddressï¼ˆå‘½ä¸­åœ°å€ï¼Œ2ï¼‰ã€‚é»˜è®¤ 2ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 2, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç»“æœå˜é‡"), E_TEXT("æ¥æ”¶ç»“æœçš„æ•´æ•°å‹ä¼ å€å˜é‡ï¼Œå‘½ä¸­åå†™å…¥å¯¹åº”çš„åœ°å€æˆ–æ•°å€¼ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_RECEIVE_VAR_OR_OTHER },
+    { E_TEXT("å›è°ƒå­ç¨‹åº"), E_TEXT("å¯é€‰çš„è¿‡æ»¤å›è°ƒï¼ŒåŸå‹ï¼šé€»è¾‘å‹ å­ç¨‹åº(å‘½ä¸­åç§», ç¬¬å‡ æ¬¡å‘½ä¸­)ã€‚è¿”å›çœŸç«‹å³åœæ­¢å¹¶é‡‡ç”¨è¿™æ¬¡å‘½ä¸­ï¼Œè¿”å›å‡ç»§ç»­å¾€åæ‰¾ã€‚"), 0, 0, E_DATA_TYPE(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
 };
 
-static ARG_INFO s_ArgFind[] = {
-    { _WT("Êı¾İ"), _WT("´ıËÑË÷µÄ×Ö½Ú¼¯Êı¾İ£¨Áã¿½±´Ö»¶Á·ÃÎÊ£¬SIMD Î²Çø×Ô¶¯»ØÍË±êÁ¿£©¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("ÌØÕ÷Âë"), _WT("Ê®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾£¬Èç \"48 8B ?? 5? ?9\"¡£"), 0, 0, E_DT(SDT_TEXT), 0, 0 },
-    { _WT("ĞòºÅ"), _WT("´Ó 1 ¿ªÊ¼µÄÄ¿±êÃüÖĞĞòºÅ£»ÉèÎª 0 Ê±ÅäºÏ»Øµ÷×Ó³ÌĞò×ÔĞĞ¾ö¶¨Í£Ö¹Ê±»ú¡£Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñµ±Ç° CPU ×îÓÅÖ¸Áî¼¯£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("»Øµ÷×Ó³ÌĞò"), _WT("¿ÉÑ¡¹ıÂË»Øµ÷£¬Ô­ĞÍ£ºÂß¼­ĞÍ ×Ó³ÌĞò(ÕûÊıĞÍ ÃüÖĞÆ«ÒÆ, ÕûÊıĞÍ µÚ¼¸´ÎÃüÖĞ)¡£·µ»ØÕæÍ£Ö¹²¢·µ»Ø¸ÃÆ«ÒÆ£¬·µ»Ø¼Ù¼ÌĞøËÑË÷¡£"), 0, 0, E_DT(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
+// ç»“æœè§£æï¼šResolveAddress
+static ARG_INFO s_arg_resolve_address[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("åœ¨å‘½ä¸­åœ°å€åŸºç¡€ä¸Šå¢åŠ çš„å­—èŠ‚åç§»ï¼Œå¯æ­£å¯è´Ÿã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgFindMem[] = {
-    { _WT("ÆğÊ¼µØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼äÆğÊ¼µØÖ·£¨°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("½áÊøµØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼ä½áÊøµØÖ·£¨²»°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ÌØÕ÷Âë"), _WT("Ê®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾£¬Èç \"48 8B ?? 5? ?9\"¡£"), 0, 0, E_DT(SDT_TEXT), 0, 0 },
-    { _WT("ĞòºÅ"), _WT("´Ó 1 ¿ªÊ¼µÄÄ¿±êÃüÖĞĞòºÅ£»ÉèÎª 0 Ê±ÅäºÏ»Øµ÷×Ó³ÌĞò×ÔĞĞ¾ö¶¨Í£Ö¹Ê±»ú¡£Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñµ±Ç° CPU ×îÓÅÖ¸Áî¼¯£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("»Øµ÷×Ó³ÌĞò"), _WT("¿ÉÑ¡¹ıÂË»Øµ÷£¬Ô­ĞÍ£ºÂß¼­ĞÍ ×Ó³ÌĞò(ÕûÊıĞÍ ÃüÖĞµØÖ·, ÕûÊıĞÍ µÚ¼¸´ÎÃüÖĞ)¡£·µ»ØÕæÍ£Ö¹²¢·µ»Ø¸ÃµØÖ·£¬·µ»Ø¼Ù¼ÌĞøËÑË÷¡£"), 0, 0, E_DT(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
+// ç»“æœè§£æï¼šResolveRelative
+static ARG_INFO s_arg_resolve_relative[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("æŒ‡ä»¤èµ·ç‚¹ç›¸å¯¹å‘½ä¸­åœ°å€çš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ä½ç§»åç§»"), E_TEXT("rel32 ä½ç§»åœ¨æŒ‡ä»¤é‡Œçš„åç§»å­—èŠ‚æ•°ï¼›E8/E9 å¡« 1ï¼Œ0F 84 è¿™ç±» 6 å­—èŠ‚è·³è½¬å¡« 2ã€‚é»˜è®¤ 1ï¼ˆå¡« <=0 æ—¶æŒ‰ 1 å¤„ç†ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("æŒ‡ä»¤é•¿åº¦"), E_TEXT("æ•´æ¡è·³è½¬æˆ–è°ƒç”¨æŒ‡ä»¤çš„æ€»å­—èŠ‚æ•°ï¼›E8/E9 å¡« 5ï¼Œ0F 84 è¿™ç±»è·³è½¬å¡« 6ã€‚é»˜è®¤ 5ï¼ˆå¡« <=0 æ—¶æŒ‰ 5 å¤„ç†ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 5, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgFindAll[] = {
-    { _WT("Êı¾İ"), _WT("´ıËÑË÷µÄ×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("ÌØÕ÷Âë"), _WT("Ê®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾¡£"), 0, 0, E_DT(SDT_TEXT), 0, 0 },
-    { _WT("½á¹ûÊı×é"), _WT("½ÓÊÕËùÓĞÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©µÄÕûÊıĞÍÊı×é±äÁ¿¡£"), 0, 0, E_DT(SDT_INT), 0, AS_RECEIVE_VAR_ARRAY },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñ£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+// ç»“æœè§£æï¼šResolveValue
+static ARG_INFO s_arg_resolve_value[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("ç›¸å¯¹å‘½ä¸­åœ°å€çš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("è¯»å–å®½åº¦"), E_TEXT("è¦è¯»å–çš„å­—èŠ‚æ•°ï¼Œåªèƒ½å¡« 1 / 2 / 4 / 8ï¼ˆ8 å­—èŠ‚æŒ‰æœ‰ç¬¦å·é•¿æ•´æ•°è¯»ï¼Œå…¶ä½™æŒ‰æ— ç¬¦å·æ•´æ•°è¯»ï¼‰ã€‚é»˜è®¤ 4ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgFindAllMem[] = {
-    { _WT("ÆğÊ¼µØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼äÆğÊ¼µØÖ·£¨°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("½áÊøµØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼ä½áÊøµØÖ·£¨²»°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ÌØÕ÷Âë"), _WT("Ê®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾¡£"), 0, 0, E_DT(SDT_TEXT), 0, 0 },
-    { _WT("½á¹ûÊı×é"), _WT("½ÓÊÕËùÓĞÃüÖĞÄÚ´æµØÖ·µÄÕûÊıĞÍÊı×é±äÁ¿¡£"), 0, 0, E_DT(SDT_INT), 0, AS_RECEIVE_VAR_ARRAY },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñ£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+// ç»“æœè§£æï¼šResolveOffset
+static ARG_INFO s_arg_resolve_offset[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åŸºå€"), E_TEXT("è®¡ç®—åç§»æ—¶å‡å»çš„åŸºå‡†åœ°å€ï¼ˆæ¯”å¦‚æ¨¡å—åŸºå€æˆ–ç¼“å†²åŒºé¦–åœ°å€ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("åœ¨å‘½ä¸­åœ°å€ä¸Šå†é¢å¤–åŠ ä¸Šçš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgFindCompiled[] = {
-    { _WT("Êı¾İ"), _WT("´ıËÑË÷µÄ×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("ÌØÕ÷Âë¾ä±ú"), _WT("ÓÉ¡°±àÒëÌØÕ÷Âë¡±·µ»ØµÄÔ¤±àÒë¾ä±ú¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ĞòºÅ"), _WT("´Ó 1 ¿ªÊ¼µÄÄ¿±êÃüÖĞĞòºÅ£¬Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñ£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("»Øµ÷×Ó³ÌĞò"), _WT("¿ÉÑ¡¹ıÂË»Øµ÷£¬Ô­ĞÍ£ºÂß¼­ĞÍ ×Ó³ÌĞò(ÕûÊıĞÍ ÃüÖĞÆ«ÒÆ, ÕûÊıĞÍ µÚ¼¸´ÎÃüÖĞ)¡£"), 0, 0, E_DT(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
+// ç»“æœè§£æï¼šResolveBytes
+static ARG_INFO s_arg_resolve_bytes[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("ç›¸å¯¹å‘½ä¸­åœ°å€çš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç¼“å†²åŒº"), E_TEXT("ç”¨æ¥æ¥æ•°æ®çš„å­—èŠ‚é›†å˜é‡ï¼Œéœ€æå‰åˆ†é…å¥½é•¿åº¦ï¼›è¯»å–çš„å­—èŠ‚æ•°å°±æ˜¯è¿™ä¸ªç¼“å†²åŒºçš„é•¿åº¦ã€‚"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
 };
 
-static ARG_INFO s_ArgFindCompiledMem[] = {
-    { _WT("ÆğÊ¼µØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼äÆğÊ¼µØÖ·£¨°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("½áÊøµØÖ·"), _WT("´ıËÑË÷ÄÚ´æÇø¼ä½áÊøµØÖ·£¨²»°üº¬£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ÌØÕ÷Âë¾ä±ú"), _WT("ÓÉ¡°±àÒëÌØÕ÷Âë¡±·µ»ØµÄÔ¤±àÒë¾ä±ú¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ĞòºÅ"), _WT("´Ó 1 ¿ªÊ¼µÄÄ¿±êÃüÖĞĞòºÅ£¬Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ä£Ê½"), _WT("Æ¥ÅäÄ£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©£¬Ä¬ÈÏÎª 0£¨×Ô¶¯Ñ¡Ôñ£©¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("»Øµ÷×Ó³ÌĞò"), _WT("¿ÉÑ¡¹ıÂË»Øµ÷£¬Ô­ĞÍ£ºÂß¼­ĞÍ ×Ó³ÌĞò(ÕûÊıĞÍ ÃüÖĞµØÖ·, ÕûÊıĞÍ µÚ¼¸´ÎÃüÖĞ)¡£"), 0, 0, E_DT(SDT_SUB_PTR), 0, AS_DEFAULT_VALUE_IS_EMPTY },
+// ç»“æœè§£æï¼šResolveString
+static ARG_INFO s_arg_resolve_string[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("ç›¸å¯¹å‘½ä¸­åœ°å€çš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("æœ€å¤§é•¿åº¦"), E_TEXT("æœ€å¤šå¾€åæ‰«æå¤šå°‘å­—èŠ‚ï¼›å¡« 0 è¡¨ç¤ºä¸€ç›´æ‰¾åˆ° '\\0' ç»“æŸç¬¦ä¸ºæ­¢ï¼ˆä¸èƒ½ä¸ºè´Ÿæ•°ï¼‰ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ç¼“å†²åŒº"), E_TEXT("ç”¨æ¥æ¥æ–‡æœ¬çš„å­—èŠ‚é›†å˜é‡ï¼Œéœ€æå‰åˆ†é…å¥½é•¿åº¦ï¼›è¶…è¿‡ç¼“å†²åŒºå®¹é‡æ—¶ä¼šè‡ªåŠ¨æˆªæ–­ã€‚"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
 };
 
-static ARG_INFO s_ArgResolveRelative[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆÆ«ÒÆ"), _WT("Ïà¶ÔÖ¸ÁîÆğµãµÄÎ»ÒÆ×Ö¶ÎÆ«ÒÆ£¨Èç E8/E9 Îª 1£¬0F 84 Îª 2£©£¬Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ö¸Áî³¤¶È"), _WT("Ö¸Áî×Ü×Ö½Ú³¤¶È£¨Èç E8/E9 Îª 5£¬0F 84 Îª 6£¬EB Îª 2£©£¬Ä¬ÈÏÎª 5¡£"), 0, 0, E_DT(SDT_INT), 5, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆ×Ö½ÚÊı"), _WT("Î»ÒÆ¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("ÊÇ·ñÓĞ·ûºÅ"), _WT("Î»ÒÆÊÇ·ñ°´ÓĞ·ûºÅÊı½âÎö£¬Ä¬ÈÏÎªÕæ¡£"), 0, 0, E_DT(SDT_BOOL), 1, AS_HAS_DEFAULT_VALUE },
+// ç»“æœè§£æï¼šResolveRelativeValue
+static ARG_INFO s_arg_resolve_relative_value[] = {
+    { E_TEXT("å‘½ä¸­åœ°å€"), E_TEXT("ç‰¹å¾ç å‘½ä¸­çš„å†…å­˜åœ°å€ï¼Œä¸èƒ½ä¸º 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, 0 },
+    { E_TEXT("åç§»"), E_TEXT("æŒ‡ä»¤èµ·ç‚¹ç›¸å¯¹å‘½ä¸­åœ°å€çš„å­—èŠ‚åç§»ã€‚é»˜è®¤ 0ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("ä½ç§»åç§»"), E_TEXT("rel32 ä½ç§»åœ¨æŒ‡ä»¤é‡Œçš„åç§»å­—èŠ‚æ•°ï¼›E8/E9 å¡« 1ã€‚é»˜è®¤ 1ï¼ˆå¡« <=0 æ—¶æŒ‰ 1 å¤„ç†ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("æŒ‡ä»¤é•¿åº¦"), E_TEXT("æ•´æ¡è·³è½¬æˆ–è°ƒç”¨æŒ‡ä»¤çš„æ€»å­—èŠ‚æ•°ï¼›E8/E9 å¡« 5ã€‚é»˜è®¤ 5ï¼ˆå¡« <=0 æ—¶æŒ‰ 5 å¤„ç†ï¼‰ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 5, AS_HAS_DEFAULT_VALUE },
+    { E_TEXT("è¯»å–å®½åº¦"), E_TEXT("ä»è®¡ç®—å‡ºçš„ç›®æ ‡åœ°å€è¯»å–å¤šå°‘å­—èŠ‚ï¼Œåªèƒ½å¡« 1 / 2 / 4 / 8ã€‚é»˜è®¤ 4ã€‚"), 0, 0, E_DATA_TYPE(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
 };
 
-static ARG_INFO s_ArgResolveInt[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("×Ö½ÚÊı"), _WT("¶ÁÈ¡¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("ÊÇ·ñÎŞ·ûºÅ"), _WT("ÊÇ·ñ°´ÎŞ·ûºÅÕûÊı½âÊÍ£¬Ä¬ÈÏÎª¼Ù¡£"), 0, 0, E_DT(SDT_BOOL), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
+// =========================================================================
+// å‘½ä»¤å®šä¹‰ï¼ˆæ˜“è¯­è¨€è°ƒç”¨è‹±æ–‡åä½¿ç”¨å¤§é©¼å³° PascalCaseï¼‰
+// =========================================================================
 
-static ARG_INFO s_ArgResolveFloat[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("ÊÇ·ñË«¾«¶È"), _WT("ÕæÎª 8 ×Ö½ÚË«¾«¶ÈĞ¡Êı£¨double£©£¬¼ÙÎª 4 ×Ö½Úµ¥¾«¶ÈĞ¡Êı£¨float£©£¬Ä¬ÈÏÎªÕæ¡£"), 0, 0, E_DT(SDT_BOOL), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveRelativeInt[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("×Ö½ÚÊı"), _WT("Ä¿±ê´¦¶ÁÈ¡¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("ÊÇ·ñÎŞ·ûºÅ"), _WT("Ä¿±êÊıÖµÊÇ·ñ°´ÎŞ·ûºÅ½âÊÍ£¬Ä¬ÈÏÎª¼Ù¡£"), 0, 0, E_DT(SDT_BOOL), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆÆ«ÒÆ"), _WT("Î»ÒÆ×Ö¶ÎÏà¶ÔÖ¸ÁîÆğµãµÄÆ«ÒÆ£¬Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ö¸Áî³¤¶È"), _WT("Ö¸Áî×Ü³¤¶È£¬Ä¬ÈÏÎª 5¡£"), 0, 0, E_DT(SDT_INT), 5, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆ×Ö½ÚÊı"), _WT("Î»ÒÆ¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆÓĞ·ûºÅ"), _WT("Î»ÒÆÊÇ·ñ°´ÓĞ·ûºÅ½âÊÍ£¬Ä¬ÈÏÎªÕæ¡£"), 0, 0, E_DT(SDT_BOOL), 1, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveBytes[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("³¤¶È"), _WT("ÒªÌáÈ¡µÄ×Ö½ÚÊıÁ¿£¨±ØĞë´óÓÚ 0£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveString[] = {
-    { _WT("Êı¾İ"), _WT("Ô­Ê¼×Ö½Ú¼¯Êı¾İ¡£"), 0, 0, E_DT(SDT_BIN), 0, 0 },
-    { _WT("Î»ÖÃ"), _WT("ÃüÖĞÆ«ÒÆ£¨´Ó 0 ¿ªÊ¼£©¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞÎ»ÖÃµÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("×î´ó³¤¶È"), _WT("×î´óÉ¨Ãè×Ö½ÚÊı£»0 ±íÊ¾É¨Ãèµ½¿Õ×Ö·û£¨\\0£©»ò»º³åÇøÄ©Î²¡£Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveMemRelative[] = {
-    { _WT("µØÖ·"), _WT("ÃüÖĞµÄÄÚ´æµØÖ·¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞµØÖ·µÄ×Ö½ÚÆ«ÒÆ£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆÆ«ÒÆ"), _WT("Ïà¶ÔÖ¸ÁîÆğµãµÄÎ»ÒÆ×Ö¶ÎÆ«ÒÆ£¨Èç E8/E9 Îª 1£¬0F 84 Îª 2£©£¬Ä¬ÈÏÎª 1¡£"), 0, 0, E_DT(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
-    { _WT("Ö¸Áî³¤¶È"), _WT("Ö¸Áî×Ü×Ö½Ú³¤¶È£¨Èç E8/E9 Îª 5£¬0F 84 Îª 6£¬EB Îª 2£©£¬Ä¬ÈÏÎª 5¡£"), 0, 0, E_DT(SDT_INT), 5, AS_HAS_DEFAULT_VALUE },
-    { _WT("Î»ÒÆ×Ö½ÚÊı"), _WT("Î»ÒÆ¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("ÊÇ·ñÓĞ·ûºÅ"), _WT("Î»ÒÆÊÇ·ñ°´ÓĞ·ûºÅÊı½âÎö£¬Ä¬ÈÏÎªÕæ¡£"), 0, 0, E_DT(SDT_BOOL), 1, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveMemInt[] = {
-    { _WT("µØÖ·"), _WT("ÃüÖĞµÄÄÚ´æµØÖ·¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("×Ö½ÚÊı"), _WT("¶ÁÈ¡¿í¶È£¬¿ÉÑ¡ 1 / 2 / 4 / 8£¬Ä¬ÈÏÎª 4¡£"), 0, 0, E_DT(SDT_INT), 4, AS_HAS_DEFAULT_VALUE },
-    { _WT("ÊÇ·ñÎŞ·ûºÅ"), _WT("ÊÇ·ñ°´ÎŞ·ûºÅÕûÊı½âÊÍ£¬Ä¬ÈÏÎª¼Ù¡£"), 0, 0, E_DT(SDT_BOOL), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞµØÖ·µÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
-
-static ARG_INFO s_ArgResolveMemString[] = {
-    { _WT("µØÖ·"), _WT("ÃüÖĞµÄÄÚ´æµØÖ·¡£"), 0, 0, E_DT(SDT_INT), 0, 0 },
-    { _WT("Æ«ÒÆ"), _WT("Ïà¶ÔÃüÖĞµØÖ·µÄ×Ö½ÚÆ«ÒÆ£¨¿ÉÎª¸º£©£¬Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-    { _WT("×î´ó³¤¶È"), _WT("×î´óÉ¨Ãè×Ö½ÚÊı£»0 ±íÊ¾É¨Ãèµ½¿Õ×Ö·û£¨\\0£©¡£Ä¬ÈÏÎª 0¡£"), 0, 0, E_DT(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
-};
-
-static CMD_INFO s_CmdInfo[] = {
-    // Àà±ğ 1£ºÌØÕ÷Âë¼ì²â
+static CMD_INFO s_cmd_info[] = {
+    // ç±»åˆ« 1ï¼šç‰¹å¾ç æœç´¢
     {
-        _WT("È¡×î¼ÑÄ£Ê½"), _WT("best_mode"),
-        _WT("·µ»Øµ±Ç° CPU Ö§³ÖµÄ×îÓÅËÑË÷Ä£Ê½³£Á¿£¨#ÌØÕ÷ÂëÄ£Ê½_*£©¡£"),
-        1, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0, 0, NULL
+        E_TEXT("ParserPattern"), E_TEXT("ParserPattern"),
+        E_TEXT("æŠŠåå…­è¿›åˆ¶ç‰¹å¾ç æ–‡æœ¬é¢„å…ˆè§£ææˆå­—èŠ‚é›†ï¼ˆæ¯ä¸ªå…ƒç´  2 å­—èŠ‚ï¼‰ï¼Œæ–¹ä¾¿åç»­åå¤æœç´¢æ—¶è·³è¿‡é‡å¤è§£æã€‚æˆåŠŸè¿”å›çœŸï¼›ç‰¹å¾ç ä¸ºç©ºã€æ ¼å¼æœ‰è¯¯æˆ–ç¼“å†²åŒºä¸å¤Ÿå¤§æ—¶è¿”å›å‡ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_parser_pattern)), s_arg_parser_pattern
     },
     {
-        _WT("Ä£Ê½ÊÇ·ñÖ§³Ö"), _WT("cpu_ok"),
-        _WT("¼ì²âµ±Ç° CPU ÊÇ·ñÖ§³ÖÖ¸¶¨µÄÆ¥ÅäÄ£Ê½¡£"),
-        1, _CMD_OS(__OS_WIN), E_DT(SDT_BOOL), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgCpuOk)), s_ArgCpuOk
-    },
-
-    // Àà±ğ 2£ºÌØÕ÷ÂëËÑË÷
-    {
-        _WT("±àÒëÌØÕ÷Âë"), _WT("compile"),
-        _WT("Ô¤½âÎöÊ®Áù½øÖÆÌØÕ÷ÂëÎÄ±¾²¢·µ»Ø¿É¸´ÓÃµÄÕûÊı¾ä±ú£¨Ê§°Ü·µ»Ø 0£©¡£Ê¹ÓÃÍê±ÏºóÇëµ÷ÓÃ¡°ÊÍ·ÅÌØÕ÷Âë¡±¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgCompile)), s_ArgCompile
+        E_TEXT("SearchPatternAuto"), E_TEXT("SearchPatternAuto"),
+        E_TEXT("åœ¨å­—èŠ‚é›†é‡Œæœç´¢åå…­è¿›åˆ¶ç‰¹å¾ç ï¼Œè‡ªåŠ¨æŒ‘é€‰å½“å‰ CPU æ”¯æŒçš„æœ€å¿«æŒ‡ä»¤é›†ã€‚ç»“æœä¼šå†™å…¥â€œç»“æœå˜é‡â€ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_search_pattern_fixed)), s_arg_search_pattern_fixed
     },
     {
-        _WT("ÊÍ·ÅÌØÕ÷Âë"), _WT("free_pattern"),
-        _WT("ÊÍ·ÅÓÉ¡°±àÒëÌØÕ÷Âë¡±´´½¨µÄÔ¤±àÒë¾ä±ú¡£"),
-        2, _CMD_OS(__OS_WIN), _SDT_NULL, 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgFreePattern)), s_ArgFreePattern
+        E_TEXT("SearchPattern"), E_TEXT("SearchPattern"),
+        E_TEXT("åœ¨å­—èŠ‚é›†é‡Œæœç´¢åå…­è¿›åˆ¶ç‰¹å¾ç ï¼Œå¯é€šè¿‡â€œæœç´¢æ¨¡å¼â€æŒ‡å®šæ ‡é‡ / SSE2 / SSE4.1 / AVX2 / AVX-512 æˆ–è‡ªåŠ¨è°ƒåº¦ã€‚ç»“æœä¼šå†™å…¥â€œç»“æœå˜é‡â€ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_search_pattern)), s_arg_search_pattern
     },
     {
-        _WT("ËÑË÷ÌØÕ÷Âë"), _WT("find"),
-        _WT("ÔÚ×Ö½Ú¼¯ÖĞËÑË÷Ê®Áù½øÖÆÌØÕ÷Âë¡£·µ»Ø´Ó 0 ¿ªÊ¼µÄÃüÖĞÆ«ÒÆ£¬Î´ÕÒµ½»ò²ÎÊıÎŞĞ§·µ»Ø -1¡£SIMD Î²Çø×Ô¶¯»ØÍË±êÁ¿£¬±£Ö¤²»Ô½½ç¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgFind)), s_ArgFind
+        E_TEXT("SearchPatternSse2"), E_TEXT("SearchPatternSse2"),
+        E_TEXT("ä½¿ç”¨ SSE2 æŒ‡ä»¤é›†åœ¨å­—èŠ‚é›†é‡Œæœç´¢åå…­è¿›åˆ¶ç‰¹å¾ç ã€‚ç»“æœä¼šå†™å…¥â€œç»“æœå˜é‡â€ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_search_pattern_fixed)), s_arg_search_pattern_fixed
     },
     {
-        _WT("ËÑË÷ÄÚ´æÌØÕ÷Âë"), _WT("find_mem"),
-        _WT("ÔÚÖ¸¶¨ÄÚ´æÇø¼ä [ÆğÊ¼µØÖ·, ½áÊøµØÖ·) ÖĞËÑË÷Ê®Áù½øÖÆÌØÕ÷Âë¡£·µ»ØÃüÖĞµØÖ·£¬Î´ÕÒµ½¡¢Òì³£»ò²ÎÊıÎŞĞ§·µ»Ø 0¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgFindMem)), s_ArgFindMem
+        E_TEXT("SearchPatternAvx2"), E_TEXT("SearchPatternAvx2"),
+        E_TEXT("ä½¿ç”¨ AVX2 æŒ‡ä»¤é›†åœ¨å­—èŠ‚é›†é‡Œæœç´¢åå…­è¿›åˆ¶ç‰¹å¾ç ã€‚ç»“æœä¼šå†™å…¥â€œç»“æœå˜é‡â€ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_search_pattern_fixed)), s_arg_search_pattern_fixed
     },
     {
-        _WT("ËÑË÷È«²¿ÌØÕ÷Âë"), _WT("find_all"),
-        _WT("ÔÚ×Ö½Ú¼¯ÖĞËÑË÷È«²¿Æ¥ÅäÎ»ÖÃ²¢ÌîÈëÕûÊıĞÍÊı×é±äÁ¿¡£·µ»ØÃüÖĞ¸öÊı£¬²ÎÊıÎŞĞ§»òÄ£Ê½²»Ö§³Ö·µ»Ø -1¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgFindAll)), s_ArgFindAll
-    },
-    {
-        _WT("ËÑË÷È«²¿ÄÚ´æÌØÕ÷Âë"), _WT("find_all_mem"),
-        _WT("ÔÚÄÚ´æÇø¼ä [ÆğÊ¼µØÖ·, ½áÊøµØÖ·) ÖĞËÑË÷È«²¿Æ¥ÅäµØÖ·²¢ÌîÈëÕûÊıĞÍÊı×é±äÁ¿¡£·µ»ØÃüÖĞ¸öÊı£¬Òì³£»ò²ÎÊıÎŞĞ§·µ»Ø -1¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgFindAllMem)), s_ArgFindAllMem
-    },
-    {
-        _WT("ËÑË÷Ô¤±àÒëÌØÕ÷Âë"), _WT("find_compiled"),
-        _WT("Ê¹ÓÃ¡°±àÒëÌØÕ÷Âë¡±·µ»ØµÄ¾ä±úÔÚ×Ö½Ú¼¯ÖĞËÑË÷¡£·µ»Ø´Ó 0 ¿ªÊ¼µÄÃüÖĞÆ«ÒÆ£¬Î´ÕÒµ½»ò¾ä±úÎŞĞ§·µ»Ø -1¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgFindCompiled)), s_ArgFindCompiled
-    },
-    {
-        _WT("ËÑË÷Ô¤±àÒëÄÚ´æÌØÕ÷Âë"), _WT("find_compiled_mem"),
-        _WT("Ê¹ÓÃ¡°±àÒëÌØÕ÷Âë¡±·µ»ØµÄ¾ä±úÔÚÄÚ´æÇø¼ä [ÆğÊ¼µØÖ·, ½áÊøµØÖ·) ÖĞËÑË÷¡£·µ»ØÃüÖĞµØÖ·£¬Î´ÕÒµ½»ò¾ä±úÎŞĞ§·µ»Ø 0¡£"),
-        2, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgFindCompiledMem)), s_ArgFindCompiledMem
+        E_TEXT("SearchPatternAvx512"), E_TEXT("SearchPatternAvx512"),
+        E_TEXT("ä½¿ç”¨ AVX-512 æŒ‡ä»¤é›†åœ¨å­—èŠ‚é›†é‡Œæœç´¢åå…­è¿›åˆ¶ç‰¹å¾ç ï¼ˆéœ€ CPU æ”¯æŒï¼‰ã€‚ç»“æœä¼šå†™å…¥â€œç»“æœå˜é‡â€ã€‚"),
+        1,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_search_pattern_fixed)), s_arg_search_pattern_fixed
     },
 
-    // Àà±ğ 3£º½á¹û½âÎö
+    // ç±»åˆ« 2ï¼šç»“æœè§£æ
     {
-        _WT("½âÎöÏà¶ÔµØÖ·"), _WT("resolve_relative"),
-        _WT("ÔÚ×Ö½Ú¼¯ÖĞ½âÎöÏà¶ÔÌø×ª/µ÷ÓÃÖ¸ÁîµÄÄ¿±êÆ«ÒÆ£¨base + Ö¸Áî³¤¶È + Î»ÒÆ£©¡£¶ÁÈ¡Î»ÒÆÔ½½ç»ò²ÎÊıÎŞĞ§·µ»Ø -1¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveRelative)), s_ArgResolveRelative
+        E_TEXT("ResolveAddress"), E_TEXT("ResolveAddress"),
+        E_TEXT("è¿”å›â€œå‘½ä¸­åœ°å€ + åç§»â€å¯¹åº”çš„åœ°å€ï¼›å‘ç”Ÿè®¿é—®å¼‚å¸¸æ—¶è¿”å› -1ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_INT),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_address)), s_arg_resolve_address
     },
     {
-        _WT("½âÎöÊıÖµ"), _WT("resolve_int"),
-        _WT("´Ó×Ö½Ú¼¯Ö¸¶¨Î»ÖÃÆ«ÒÆ´¦¶ÁÈ¡ 1 / 2 / 4 / 8 ×Ö½ÚÓĞ·ûºÅ»òÎŞ·ûºÅÕûÊı£¨·µ»Ø³¤ÕûÊıĞÍÒÔ·ÀÒç³ö£©¡£Ô½½ç·µ»Ø 0¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_INT64), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveInt)), s_ArgResolveInt
+        E_TEXT("ResolveRelative"), E_TEXT("ResolveRelative"),
+        E_TEXT("è§£æ rel32 ç›¸å¯¹è·³è½¬æˆ–è°ƒç”¨æŒ‡ä»¤çš„ç›®æ ‡åœ°å€ï¼ˆæŒ‡ä»¤èµ·ç‚¹ + æŒ‡ä»¤é•¿åº¦ + ç›¸å¯¹ä½ç§»ï¼‰ï¼›å‘ç”Ÿå¼‚å¸¸æ—¶è¿”å› 0ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_INT),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_relative)), s_arg_resolve_relative
     },
     {
-        _WT("½âÎöĞ¡Êı"), _WT("resolve_float"),
-        _WT("´Ó×Ö½Ú¼¯Ö¸¶¨Î»ÖÃÆ«ÒÆ´¦¶ÁÈ¡ float£¨4 ×Ö½Ú£©»ò double£¨8 ×Ö½Ú£©Ğ¡Êı¡£Ô½½ç·µ»Ø 0¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_DOUBLE), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveFloat)), s_ArgResolveFloat
+        E_TEXT("ResolveValue"), E_TEXT("ResolveValue"),
+        E_TEXT("ä»â€œå‘½ä¸­åœ°å€ + åç§»â€å¤„æŒ‰æŒ‡å®šå®½åº¦ï¼ˆ1 / 2 / 4 / 8 å­—èŠ‚ï¼‰è¯»å–æ•´æ•°å€¼ï¼›å®½åº¦ä¸å¯¹æˆ–å‘ç”Ÿå¼‚å¸¸æ—¶è¿”å› -1ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_INT64),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_value)), s_arg_resolve_value
     },
     {
-        _WT("½âÎöÏà¶ÔÊıÖµ"), _WT("resolve_relative_int"),
-        _WT("ÔÚ×Ö½Ú¼¯ÖĞÏÈ°´Ïà¶ÔµØÖ·¹æÔò¼ÆËãÄ¿±êÆ«ÒÆ£¬ÔÙ¶ÁÈ¡Ä¿±ê´¦µÄÕûÊıÖµ£¨ÀàËÆ x64 RIP Ïà¶Ô·Ã´æ£©¡£Ô½½ç·µ»Ø 0¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_INT64), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveRelativeInt)), s_ArgResolveRelativeInt
+        E_TEXT("ResolveOffset"), E_TEXT("ResolveOffset"),
+        E_TEXT("è®¡ç®—â€œ(å‘½ä¸­åœ°å€ + åç§») - åŸºå€â€çš„å­—èŠ‚åç§»é‡ï¼›å‘ç”Ÿå¼‚å¸¸æ—¶è¿”å› -1ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_INT64),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_offset)), s_arg_resolve_offset
     },
     {
-        _WT("½âÎö×Ö½Ú¼¯"), _WT("resolve_bytes"),
-        _WT("´Ó×Ö½Ú¼¯Ö¸¶¨Î»ÖÃÆ«ÒÆ´¦ÌáÈ¡¹Ì¶¨³¤¶ÈµÄ×Ó×Ö½Ú¼¯¡£Ô½½ç»ò³¤¶ÈÎŞĞ§·µ»Ø¿Õ×Ö½Ú¼¯¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_BIN), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveBytes)), s_ArgResolveBytes
+        E_TEXT("ResolveBytes"), E_TEXT("ResolveBytes"),
+        E_TEXT("ä»â€œå‘½ä¸­åœ°å€ + åç§»â€å¤„æŒ‰â€œç¼“å†²åŒºâ€é•¿åº¦å¤åˆ¶å­—èŠ‚æ•°æ®åˆ°é¢„åˆ†é…çš„å­—èŠ‚é›†å˜é‡ä¸­ï¼›æˆåŠŸè¿”å›çœŸï¼Œå‚æ•°æ— æ•ˆæˆ–å‘ç”Ÿå¼‚å¸¸è¿”å›å‡ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_bytes)), s_arg_resolve_bytes
     },
     {
-        _WT("½âÎöÎÄ±¾"), _WT("resolve_string"),
-        _WT("´Ó×Ö½Ú¼¯Ö¸¶¨Î»ÖÃÆ«ÒÆ´¦¶ÁÈ¡ÒÔ \\0 ½áÎ²»òÏŞ³¤ÎÄ±¾¡£Ô½½ç»òÎª¿Õ·µ»Ø¿ÕÎÄ±¾¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_TEXT), 0, LVL_SIMPLE, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveString)), s_ArgResolveString
+        E_TEXT("ResolveString"), E_TEXT("ResolveString"),
+        E_TEXT("ä»â€œå‘½ä¸­åœ°å€ + åç§»â€å¤„è¯»å–ä»¥ '\\0' ç»“å°¾æˆ–ä¸è¶…è¿‡â€œæœ€å¤§é•¿åº¦â€çš„æ–‡æœ¬ï¼ŒæŒ‰å®¹é‡å®‰å…¨å¤åˆ¶åˆ°â€œç¼“å†²åŒºâ€å­—èŠ‚é›†ä¸­ï¼›æˆåŠŸè¿”å›çœŸï¼Œå‚æ•°æ— æ•ˆæˆ–å‘ç”Ÿå¼‚å¸¸è¿”å›å‡ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_BOOL),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_string)), s_arg_resolve_string
     },
     {
-        _WT("½âÎöÄÚ´æÏà¶ÔµØÖ·"), _WT("resolve_mem_relative"),
-        _WT("ÔÚÄÚ´æÖĞ½âÎöÏà¶ÔÌø×ª/µ÷ÓÃÖ¸ÁîµÄÄ¿±êµØÖ·£¨´ø SEH Òì³£±£»¤£©¡£Ê§°Ü»òµØÖ·Îª¿Õ·µ»Ø 0¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_INT), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveMemRelative)), s_ArgResolveMemRelative
-    },
-    {
-        _WT("½âÎöÄÚ´æÊıÖµ"), _WT("resolve_mem_int"),
-        _WT("´ÓÄÚ´æµØÖ·Æ«ÒÆ´¦¶ÁÈ¡ 1 / 2 / 4 / 8 ×Ö½ÚÕûÊı£¨´ø SEH Òì³£±£»¤£©¡£Ê§°Ü»òµØÖ·Îª¿Õ·µ»Ø 0¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_INT64), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveMemInt)), s_ArgResolveMemInt
-    },
-    {
-        _WT("½âÎöÄÚ´æÎÄ±¾"), _WT("resolve_mem_string"),
-        _WT("´ÓÄÚ´æµØÖ·Æ«ÒÆ´¦¶ÁÈ¡ÒÔ \\0 ½áÎ²»òÏŞ³¤ÎÄ±¾£¨´ø SEH Òì³£±£»¤£©¡£Ê§°Ü¡¢µØÖ·Îª¿Õ»òÎª¿Õ´®·µ»Ø¿ÕÎÄ±¾¡£"),
-        3, _CMD_OS(__OS_WIN), E_DT(SDT_TEXT), 0, LVL_SECONDARY, 0, 0,
-        static_cast<INT>(std::size(s_ArgResolveMemString)), s_ArgResolveMemString
+        E_TEXT("ResolveRelativeValue"), E_TEXT("ResolveRelativeValue"),
+        E_TEXT("å…ˆæŒ‰ rel32 ç®—å‡ºç›¸å¯¹è·³è½¬/è°ƒç”¨çš„ç›®æ ‡åœ°å€ï¼Œå†ä»ç›®æ ‡åœ°å€è¯»å– 1 / 2 / 4 / 8 å­—èŠ‚æ•´æ•°å€¼ï¼›å®½åº¦ä¸å¯¹æˆ–å‘ç”Ÿå¼‚å¸¸æ—¶è¿”å› 0ã€‚"),
+        2,
+        _CMD_OS(__OS_WIN),
+        E_DATA_TYPE(SDT_INT64),
+        0,
+        LVL_SIMPLE,
+        0,
+        0,
+        static_cast<INT>(std::size(s_arg_resolve_relative_value)), s_arg_resolve_relative_value
     },
 };
 
-static PFN_EXECUTE_CMD s_RunFunc[] = {
-    libhit_best_mode,
-    libhit_cpu_ok,
-    libhit_compile,
-    libhit_free_pattern,
-    libhit_find,
-    libhit_find_mem,
-    libhit_find_all,
-    libhit_find_all_mem,
-    libhit_find_compiled,
-    libhit_find_compiled_mem,
+static PFN_EXECUTE_CMD s_run_func[] = {
+    libhit_parser_pattern,
+    libhit_search_pattern_auto,
+    libhit_search_pattern,
+    libhit_search_pattern_sse2,
+    libhit_search_pattern_avx2,
+    libhit_search_pattern_avx512,
+    libhit_resolve_address,
     libhit_resolve_relative,
-    libhit_resolve_int,
-    libhit_resolve_float,
-    libhit_resolve_relative_int,
+    libhit_resolve_value,
+    libhit_resolve_offset,
     libhit_resolve_bytes,
     libhit_resolve_string,
-    libhit_resolve_mem_relative,
-    libhit_resolve_mem_int,
-    libhit_resolve_mem_string,
+    libhit_resolve_relative_value,
 };
 
-static const char* s_CmdFuncNames[] = {
-    "libhit_best_mode",
-    "libhit_cpu_ok",
-    "libhit_compile",
-    "libhit_free_pattern",
-    "libhit_find",
-    "libhit_find_mem",
-    "libhit_find_all",
-    "libhit_find_all_mem",
-    "libhit_find_compiled",
-    "libhit_find_compiled_mem",
+static const char* s_cmd_func_names[] = {
+    "libhit_parser_pattern",
+    "libhit_search_pattern_auto",
+    "libhit_search_pattern",
+    "libhit_search_pattern_sse2",
+    "libhit_search_pattern_avx2",
+    "libhit_search_pattern_avx512",
+    "libhit_resolve_address",
     "libhit_resolve_relative",
-    "libhit_resolve_int",
-    "libhit_resolve_float",
-    "libhit_resolve_relative_int",
+    "libhit_resolve_value",
+    "libhit_resolve_offset",
     "libhit_resolve_bytes",
     "libhit_resolve_string",
-    "libhit_resolve_mem_relative",
-    "libhit_resolve_mem_int",
-    "libhit_resolve_mem_string",
+    "libhit_resolve_relative_value",
 };
 
-static_assert(std::size(s_CmdInfo) == std::size(s_RunFunc), "s_CmdInfo and s_RunFunc count mismatch");
-static_assert(std::size(s_CmdInfo) == std::size(s_CmdFuncNames), "s_CmdInfo and s_CmdFuncNames count mismatch");
+static_assert(std::size(s_cmd_info) == std::size(s_run_func), "s_cmd_info and s_run_func count mismatch");
+static_assert(std::size(s_cmd_info) == std::size(s_cmd_func_names), "s_cmd_info and s_cmd_func_names count mismatch");
 
-static LIB_CONST_INFO s_LibConst[] = {
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_×Ô¶¯"),   _WT("libhit_mode_auto"),   _WT("×Ô¶¯Ñ¡Ôñµ±Ç° CPU Ö§³ÖµÄ×îÓÅÖ¸Áî¼¯£¨Ä¬ÈÏ£©"), 0, CT_NUM, NULL, 0 },
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_±êÁ¿"),   _WT("libhit_mode_scalar"), _WT("±êÁ¿ / SWAR ËÑË÷ÊµÏÖ"),                     0, CT_NUM, NULL, 1 },
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_SSE2"),   _WT("libhit_mode_sse2"),   _WT("SSE2 128 Î»ÏòÁ¿ËÑË÷ÊµÏÖ"),                  0, CT_NUM, NULL, 2 },
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_SSE41"),  _WT("libhit_mode_sse41"),  _WT("SSE4.1 128 Î»ÏòÁ¿ËÑË÷ÊµÏÖ"),                0, CT_NUM, NULL, 3 },
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_AVX2"),   _WT("libhit_mode_avx2"),   _WT("AVX2 256 Î»ÏòÁ¿ËÑË÷ÊµÏÖ"),                  0, CT_NUM, NULL, 4 },
-    { _WT("ÌØÕ÷ÂëÄ£Ê½_AVX512"), _WT("libhit_mode_avx512"), _WT("AVX-512 512 Î»ÏòÁ¿ËÑË÷ÊµÏÖ£¨Ğè CPU Ö§³Ö£©"), 0, CT_NUM, NULL, 5 },
+static LIB_CONST_INFO s_lib_const[] = {
+    { E_TEXT("HitModeAuto"),       E_TEXT("HitModeAuto"),       E_TEXT("è‡ªåŠ¨é€‰æ‹©å½“å‰ CPU æ”¯æŒçš„æœ€å¿«æŒ‡ä»¤é›†ï¼ˆé»˜è®¤ï¼‰"), 0, CT_NUM, NULL, 0 },
+    { E_TEXT("HitModeScalar"),     E_TEXT("HitModeScalar"),     E_TEXT("çº¯æ ‡é‡ / SWAR æœç´¢æ¨¡å¼"), 0, CT_NUM, NULL, 1 },
+    { E_TEXT("HitModeSse2"),       E_TEXT("HitModeSse2"),       E_TEXT("SSE2ï¼ˆ128 ä½å‘é‡ï¼‰æœç´¢æ¨¡å¼"), 0, CT_NUM, NULL, 2 },
+    { E_TEXT("HitModeSse41"),      E_TEXT("HitModeSse41"),      E_TEXT("SSE4.1ï¼ˆ128 ä½å‘é‡ï¼‰æœç´¢æ¨¡å¼"), 0, CT_NUM, NULL, 3 },
+    { E_TEXT("HitModeAvx2"),       E_TEXT("HitModeAvx2"),       E_TEXT("AVX2ï¼ˆ256 ä½å‘é‡ï¼‰æœç´¢æ¨¡å¼"), 0, CT_NUM, NULL, 4 },
+    { E_TEXT("HitModeAvx512"),     E_TEXT("HitModeAvx512"),     E_TEXT("AVX-512ï¼ˆ512 ä½å‘é‡ï¼‰æœç´¢æ¨¡å¼ï¼Œéœ€ CPU æ”¯æŒ"), 0, CT_NUM, NULL, 5 },
+    { E_TEXT("HitResultConstant"), E_TEXT("HitResultConstant"), E_TEXT("è¯»å–å‘½ä¸­åç§»å¤„çš„å¸¸é‡æ•°å€¼ï¼ˆé…åˆè¯»å–å®½åº¦ 1/2/4/8ï¼‰"), 0, CT_NUM, NULL, 0 },
+    { E_TEXT("HitResultImm"),      E_TEXT("HitResultImm"),      E_TEXT("è§£æ rel32 ç›¸å¯¹åœ°å€ï¼ˆå‘½ä¸­ä½ç½® + åç§» + 5 + rel32ï¼‰"), 0, CT_NUM, NULL, 1 },
+    { E_TEXT("HitResultAddress"),  E_TEXT("HitResultAddress"),  E_TEXT("ç›´æ¥è¿”å›å‘½ä¸­åœ°å€ï¼ˆé»˜è®¤ï¼‰"), 0, CT_NUM, NULL, 2 },
 };
 
-static INT WINAPI libhit_fne_ProcessNotifyLib(INT nMsg, DWORD dwParam1, DWORD /*dwParam2*/)
+static INT WINAPI libhit_fne_process_notify_lib(INT msg, DWORD param1, DWORD /*param2*/)
 {
-    switch (nMsg) {
+    switch (msg) {
         case NL_SYS_NOTIFY_FUNCTION:
-            libhit_e::set_notify_sys(reinterpret_cast<PFN_NOTIFY_SYS>(static_cast<std::uintptr_t>(dwParam1)));
             return NR_OK;
         case NL_FREE_LIB_DATA:
             return NR_OK;
         case NL_GET_CMD_FUNC_NAMES:
-            return static_cast<INT>(reinterpret_cast<std::uintptr_t>(s_CmdFuncNames));
+            return static_cast<INT>(reinterpret_cast<std::uintptr_t>(s_cmd_func_names));
         case NL_GET_NOTIFY_LIB_FUNC_NAME:
             return static_cast<INT>(reinterpret_cast<std::uintptr_t>("libhit_ProcessNotifyLib"));
         case NL_GET_DEPENDENT_LIBS:
@@ -340,9 +324,9 @@ static INT WINAPI libhit_fne_ProcessNotifyLib(INT nMsg, DWORD dwParam1, DWORD /*
     }
 }
 
-static LIB_INFO s_LibInfo = {
+static LIB_INFO s_lib_info = {
     /* m_dwLibFormatVer */        LIB_FORMAT_VER,
-    /* m_szGuid */                _WT("{7E3B9A12-4C5D-4E8F-9A01-2B3C4D5E6F70}"),
+    /* m_szGuid */                E_TEXT("{7E3B9A12-4C5D-4E8F-9A01-2B3C4D5E6F70}"),
     /* m_nMajorVersion */         1,
     /* m_nMinorVersion */         0,
     /* m_nBuildNumber */          1,
@@ -350,38 +334,36 @@ static LIB_INFO s_LibInfo = {
     /* m_nRqSysMinorVer */        7,
     /* m_nRqSysKrnlLibMajorVer */ 3,
     /* m_nRqSysKrnlLibMinorVer */ 7,
-    /* m_szName */                _WT("libhitÌØÕ÷ÂëËÑË÷Ö§³Ö¿â"),
+    /* m_szName */                E_TEXT("libhit ç‰¹å¾ç æœç´¢æ”¯æŒåº“"),
     /* m_nLanguage */             __GBK_LANG_VER,
-    /* m_szExplain */             _WT("»ùÓÚ libhit (hex_match.hpp) µÄ¸ßĞÔÄÜÊ®Áù½øÖÆÌØÕ÷ÂëËÑË÷Ö§³Ö¿â£¬Ö§³ÖÕû×Ö½Ú/°ë×Ö½ÚÍ¨Åä·û¡¢±êÁ¿/SSE2/SSE4.1/AVX2/AVX-512 ÔËĞĞÊ±µ÷¶È¡¢SIMD Î²Çø°²È«»ØÍË¡¢SEH Òì³£±£»¤¡¢Ô¤±àÒëÌØÕ÷Âë¼°½á¹û½âÎö¡£"),
+    /* m_szExplain */             E_TEXT("åŸºäº libhit çš„é«˜æ€§èƒ½åå…­è¿›åˆ¶ç‰¹å¾ç æœç´¢æ”¯æŒåº“ï¼Œæ”¯æŒæ•´å­—èŠ‚/åŠå­—èŠ‚é€šé…ç¬¦ã€æ ‡é‡/SSE2/SSE4.1/AVX2/AVX-512 è¿è¡Œæ—¶è°ƒåº¦ã€SIMD å°¾åŒºå®‰å…¨å›é€€ã€SEH å¼‚å¸¸ä¿æŠ¤ã€é¢„ç¼–è¯‘ç‰¹å¾ç åŠç»“æœè§£æã€‚"),
     /* m_dwState */               _LIB_OS(__OS_WIN),
-    /* m_szAuthor */              _WT("0xddddddddd"),
-    /* m_szZipCode */             _WT(""),
-    /* m_szAddress */             _WT(""),
-    /* m_szPhoto */               _WT(""),
-    /* m_szFax */                 _WT(""),
-    /* m_szEmail */               _WT(""),
-    /* m_szHomePage */            _WT("https://github.com/0xddddddddd/libhit"),
-    /* m_szOther */               _WT("¿ªÔ´ÏîÄ¿£ºhttps://github.com/0xddddddddd/libhit"),
+    /* m_szAuthor */              E_TEXT("0xddddddddd"),
+    /* m_szZipCode */             E_TEXT(""),
+    /* m_szAddress */             E_TEXT(""),
+    /* m_szPhoto */               E_TEXT(""),
+    /* m_szFax */                 E_TEXT(""),
+    /* m_szEmail */               E_TEXT(""),
+    /* m_szHomePage */            E_TEXT("https://github.com/0xddddddddd/libhit"),
+    /* m_szOther */               E_TEXT("æ ¸å¿ƒç‰¹æ€§ï¼š\r\né«˜æ€§èƒ½åå…­è¿›åˆ¶ç‰¹å¾ç æœç´¢ï¼Œæ”¯æŒ ??/?/5?/?9 æ•´å­—èŠ‚ä¸åŠå­—èŠ‚é€šé…ç¬¦ã€æ ‡é‡/SSE2/SSE4.1/AVX2/AVX-512 è¿è¡Œæ—¶è‡ªåŠ¨è°ƒåº¦åŠæŒ‡å®šæŒ‡ä»¤é›†æœç´¢ã€å®Œæ•´ç»“æœè§£ææ¥å£ï¼ˆåœ°å€/ç›¸å¯¹åœ°å€/å¸¸é‡å€¼/åç§»/å­—èŠ‚é›†/æ–‡æœ¬/ç›¸å¯¹å¸¸é‡å€¼ï¼‰ï¼Œå‚æ•°ç»‘å®šé‡‡ç”¨é›¶æ‹·è´é›¶å †åˆ†é…è®¾è®¡ã€‚\r\nå®‰å…¨æœºåˆ¶ï¼šSIMD å°¾åŒºå®‰å…¨å›é€€é˜²è¶Šç•Œè¯»å–ï¼›å…¨éƒ¨å‘½ä»¤å¯ç”¨ SEH å¼‚å¸¸ä¿æŠ¤ï¼›è°ƒç”¨å‰è‡ªåŠ¨æ ¡éªŒå‚æ•°è¾¹ç•Œä¸ä¼ å€å˜é‡æœ‰æ•ˆæ€§ï¼›å­—èŠ‚é›†ä¸æ–‡æœ¬è¾“å‡ºæŒ‰ç›®æ ‡ç¼“å†²åŒºå®¹é‡æˆªæ–­é˜²è¶Šç•Œå†™å…¥ï¼›å¤šç»´æ•°ç»„å…ƒç´ è®¡æ•°å¸¦ä¹˜æ³•æº¢å‡ºæ£€æµ‹ã€‚\r\nå¹¶å‘è¯´æ˜ï¼šæœ¬åº“å†…éƒ¨ä¸åšåŠ é”æˆ–åŒæ­¥å¤„ç†ï¼Œå¤šçº¿ç¨‹ç¯å¢ƒä¸‹å¦‚æ¶‰åŠå…±äº«ç¼“å†²åŒºã€ä¼ å€å˜é‡æˆ–å¹¶å‘è¯»å†™ï¼Œè¯·ç”±è°ƒç”¨æ–¹è‡ªè¡Œåšå¥½çº¿ç¨‹åŒæ­¥ä¸ç”Ÿå‘½å‘¨æœŸç®¡ç†ã€‚"),
     /* m_nDataTypeCount */        0,
     /* m_pDataType */             NULL,
-    /* m_nCategoryCount */        3,
-    /* m_szzCategory */           _WT("0000ÌØÕ÷Âë¼ì²â\0" "0000ÌØÕ÷ÂëËÑË÷\0" "0000½á¹û½âÎö\0" "\0"),
-    /* m_nCmdCount */             static_cast<INT>(std::size(s_CmdInfo)),
-    /* m_pBeginCmdInfo */         s_CmdInfo,
-    /* m_pCmdsFunc */             s_RunFunc,
+    /* m_nCategoryCount */        2,
+    /* m_szzCategory */           E_TEXT("0000ç‰¹å¾ç æœç´¢\0" "0000ç»“æœè§£æ\0" "\0"),
+    /* m_nCmdCount */             static_cast<INT>(std::size(s_cmd_info)),
+    /* m_pBeginCmdInfo */         s_cmd_info,
+    /* m_pCmdsFunc */             s_run_func,
     /* m_pfnRunAddInFn */         NULL,
     /* m_szzAddInFnInfo */        NULL,
-    /* m_pfnNotify */             libhit_fne_ProcessNotifyLib,
+    /* m_pfnNotify */             libhit_fne_process_notify_lib,
     /* m_pfnSuperTemplate */      NULL,
     /* m_szzSuperTemplateInfo */  NULL,
-    /* m_nLibConstCount */        static_cast<INT>(std::size(s_LibConst)),
-    /* m_pLibConst */             s_LibConst,
+    /* m_nLibConstCount */        static_cast<INT>(std::size(s_lib_const)),
+    /* m_pLibConst */             s_lib_const,
     /* m_szzDependFiles */        NULL,
 };
 
 extern "C" PLIB_INFO WINAPI GetNewInf()
 {
-    return &s_LibInfo;
+    return &s_lib_info;
 }
-
-#endif // __COMPILE_FNR

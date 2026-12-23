@@ -33,6 +33,11 @@
   <ItemGroup>
     <None Include="..\..\..\e_libhit\e_libhit_fne.def" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\e_libhit_static\e_libhit_static.vcxproj">
+      <Project>{feb48885-3b8d-4649-9eb3-ccd820623a95}</Project>
+    </ProjectReference>
+  </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
@@ -185,6 +190,13 @@
     <Manifest>
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup>
+    <PostBuildEvent>
+      <Command>if not exist "D:\e\lib" mkdir "D:\e\lib"
+copy /Y "$(TargetPath)" "D:\e\lib\$(TargetFileName)"</Command>
+      <Message>Copying $(TargetFileName) to D:\e\lib</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

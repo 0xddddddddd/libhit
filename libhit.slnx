@@ -4,7 +4,7 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/e/">
-    <Project Path="vsprojects/e/e_libhit_fne/e_libhit_fne.vcxproj" />
+    <Project Path="vsprojects/e/e_libhit_fne/e_libhit_fne.vcxproj" Id="10f0ea7c-6d1f-49c2-814d-016af2284f88" />
     <Project Path="vsprojects/e/e_libhit_static/e_libhit_static.vcxproj" Id="feb48885-3b8d-4649-9eb3-ccd820623a95" />
   </Folder>
   <Folder Name="/example/">

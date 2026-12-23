@@ -46,5 +46,11 @@
     <ClInclude Include="..\..\..\third-party\e\elib\PublicIDEFunctions.h">
       <Filter>third-party\elib</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_static.h">
+      <Filter>src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\..\..\e_libhit\e_libhit_arg_bind.hpp">
+      <Filter>include</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

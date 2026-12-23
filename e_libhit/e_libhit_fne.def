@@ -1,4 +1,2 @@
-﻿LIBRARY "libhit"
-
-EXPORTS
+﻿EXPORTS
 GetNewInf

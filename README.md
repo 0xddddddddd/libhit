@@ -416,16 +416,80 @@ opcode = libhit.resolve_value(data, pos, "u8") # 按类型读取数值
 
 完整 Python API 说明见 [python_hit/README.md](python_hit/README.md)。
 
+## 易语言支持库（e_libhit）
+
+提供 Windows x86 易语言支持库（动态库 `e_libhit.fne` + 静态库 `e_libhit_static.lib`），可通过 GitHub Actions 自动构建并按工具集分别发布（`e_libhit-windows-x86-v142.zip`、`e_libhit-windows-x86-v145.zip`）。
+
+### 核心特性
+
+- **双形态支持**：同时提供 IDE 调试用动态支持库 `e_libhit.fne` 与静态编译用静态库 `e_libhit_static.lib`。
+- **完整指令集调度**：支持 `HitModeAuto`（自动检测 CPU 最优指令集）及显式指定标量、`SSE2`、`SSE4.1`、`AVX2`、`AVX-512` 搜索。
+- **特征码灵活输入**：`特征码` 参数同时支持十六进制文本（如 `"48 8B ?? 5? ?9"`）与 `ParserPattern` 预解析后的字节集，适合高频复用。
+- **回调过滤**：支持传入易语言子程序指针作为过滤回调（原型：`逻辑型 子程序(命中偏移, 第几次命中)`），返回真立即停止并返回当前命中，返回假继续搜索。
+- **零拷贝与安全机制**：参数绑定采用零拷贝零堆分配设计；SIMD 尾区自动安全回退防越界读取；全部命令启用 SEH 异常保护；调用前校验参数边界与传址变量有效性；字节集与文本输出按目标缓冲区容量截断防越界写入。
+- **并发说明**：支持库内部不做加锁或同步处理；多线程环境下如涉及共享缓冲区、传址变量或并发读写，请由调用方自行管理线程同步与生命周期。
+
+### 导出命令
+
+| 分类 | 命令 | 说明 |
+| --- | --- | --- |
+| 特征码搜索 | `ParserPattern` | 预解析十六进制特征码文本到字节集，供后续搜索复用 |
+| 特征码搜索 | `SearchPatternAuto` | 自动选择当前 CPU 支持的最快指令集进行搜索 |
+| 特征码搜索 | `SearchPattern` | 按指定的 `#HitMode*` 搜索模式执行特征码搜索 |
+| 特征码搜索 | `SearchPatternSse2` / `SearchPatternAvx2` / `SearchPatternAvx512` | 显式使用 SSE2 / AVX2 / AVX-512 指令集搜索 |
+| 结果解析 | `ResolveAddress` | 计算 `命中地址 + 偏移` |
+| 结果解析 | `ResolveRelative` | 解析相对跳转/调用（`E8`/`E9`/`0F 84` 等）目标地址 |
+| 结果解析 | `ResolveValue` | 按 `1`/`2`/`4`/`8` 字节读取命中偏移处的数值 |
+| 结果解析 | `ResolveOffset` | 计算相对基址的偏移（如 RVA） |
+| 结果解析 | `ResolveBytes` | 读取固定长度字节集到目标缓冲区 |
+| 结果解析 | `ResolveString` | 读取 `\0` 结尾字符串（支持 `最大长度`）到目标缓冲区 |
+| 结果解析 | `ResolveRelativeValue` | 先解析相对跳转/调用目标地址，再读取目标处的数值 |
+
+### 支持库常量
+
+- **搜索模式**：`HitModeAuto`（0）、`HitModeScalar`（1）、`HitModeSse2`（2）、`HitModeSse41`（3）、`HitModeAvx2`（4）、`HitModeAvx512`（5）
+- **结果类型**：`HitResultConstant`（0）、`HitResultImm`（1）、`HitResultAddress`（2）
+
+### 外部链接器配置（静态编译）
+
+- 若使用 **`v142`** 构建包（`e_libhit-windows-x86-v142.zip`），需搭配 VS2019 (`v142`) 链接器；
+- 若使用 **`v145`** 构建包（`e_libhit-windows-x86-v145.zip`），需搭配 VS2026 (`v145`) 链接器；
+
+已提供打包好的独立链接器及配置教程，详见 [e_libhit/linker/README.md](e_libhit/linker/README.md)。
+
 ## 目录结构
 
 ```text
-.github/workflows/publish-python.yml  GitHub Actions 自动构建并发布 PyPI（abi3 wheel）
+.github/workflows/
+  build-e-libhit.yml                  GitHub Actions 自动构建易语言支持库（Win32 v142 / v145）
+  publish-python.yml                  GitHub Actions 自动构建并发布 PyPI（abi3 wheel）
+e_libhit/
+  CMakeLists.txt                      易语言支持库 CMake 聚合配置
+  e_libhit_fne/                       易语言动态支持库（e_libhit.fne）
+    CMakeLists.txt                    动态库 CMake 构建脚本（/MT）
+    e_libhit_fne.cc                   支持库元数据、命令注册与常量定义
+    e_libhit_fne.def                  导出定义文件
+  e_libhit_static/                    易语言静态支持库（e_libhit_static.lib）
+    CMakeLists.txt                    静态库 CMake 构建脚本（/MT）
+    e_libhit_arg_bind.hpp             零拷贝零堆分配参数绑定与安全校验
+    e_libhit_static.cc                搜索与结果解析命令实现（SEH 保护）
+    e_libhit_static.h                 静态库声明头文件
+  linker/                             易语言 VS2019 / VS2026 独立链接器与配置教程
+    README.md                         链接器说明与 link.ini 配置教程
+    VS2019linker/                     VS2019 (v142) 独立链接器
+    VC2026linker/                     VS2026 (v145) 独立链接器
 include/hex_match.hpp                 核心 header-only 实现
 python_hit/                           Python C API 扩展模块
   CMakeLists.txt                      Python 扩展 CMake 构建脚本（USE_SABI 3.11）
   libhit_module.cc                    模块实现（零拷贝、尾区安全、Windows SEH 兜底）
   README.md                           PyPI 展示用 Python 文档
 src/
+  e/                                  易语言使用示例
+    01_basic_search.e                 基础特征码搜索示例
+    02_precompiled_and_filter.e       预编译特征码与回调过滤示例
+    03_benchmark_64mb.e               64 MiB 搜索性能示例
+    04_resolve_all.e                  全量结果解析示例
+    05_full_demo.e                    综合使用示例
   small/                              内置数据示例
   small_file/                         文件搜索示例
   small_filter/                       回调过滤示例
@@ -435,11 +499,12 @@ test/
   contract/main.cc                    完整接口契约与可用性测试
   random/random.cc                    随机安全单元测试
   benchmark.cc                        Google Benchmark 基准程序
-vsprojects/                           Visual Studio 工程文件
-third-party/benchmark/                Google Benchmark 子模块
+vsprojects/                           Visual Studio 工程文件（含 e/ 易语言工程）
+third-party/                          第三方依赖（benchmark 子模块、e SDK 等）
 CMakeLists.txt                        根 CMake 配置
 CMakePresets.json                     CMake 预设
 libhit.slnx                           Visual Studio 解决方案
+LICENSE.txt                           开源许可证
 pyproject.toml                        Python 打包配置（scikit-build-core）
 ```
 

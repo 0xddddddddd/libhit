@@ -30,8 +30,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        configuration: [Release]
-        platform: [Win32]
+        include:
+          - configuration: Release
+            platform: Win32
+            arch: x86
 
     steps:
       - name: Checkout repository
@@ -106,5 +108,5 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: e_libhit-${{ matrix.configuration }}-${{ matrix.platform }}
+          name: e_libhit-windows-${{ matrix.arch }}
           path: dist/e_libhit/*

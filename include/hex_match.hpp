@@ -38,14 +38,23 @@
 *      1. Valid scan range:
 *         [start, end) MUST be a valid, readable half-open memory range with
 *         start < end and keyword_length <= (end - start).
-*      2. SIMD tail readability (64B SSE, 128B AVX2, 256B AVX-512):
-*         For ALL SIMD paths (sse2 / sse41 / avx2 / avx512), memory MUST remain
-*         readable for `scan_traits<T>::stride` bytes past `end` (up to 63 bytes
-*         beyond `end` for 64B-stride paths, up to 127 bytes beyond `end` for
-*         AVX2's 128B-stride loop, and up to 255 bytes beyond `end` for
-*         AVX-512's 256B-stride loop). If you cannot guarantee that tail (e.g.
-*         tight end-of-section / end-of-page buffer), copy with 256B padding
-*         (or 128B/64B per target path) or use the scalar path.
+*      2. Scan tail safety (matcher vs. outer pre-filter loop):
+*         - Pattern verification (details::matcher<T>::match) is bounds-safe and
+*           requires NO padding past `end`:
+*             * Rejects candidates when `ctx.size > remain`.
+*             * For patterns >= `block` (ctx.blocks != 0), the tail block is
+*               end-aligned (ctx.tail_pos = ctx.size - block), so the final SIMD
+*               load stays strictly inside [pos, pos + ctx.size).
+*             * For short patterns < `block` (ctx.blocks == 0), a full-block SIMD
+*               load is used only when `remain >= block`; when `remain < block`,
+*               it falls back to a byte-by-byte loop over [pos, pos + ctx.tail).
+*         - Outer anchor pre-filter loop (details::scanner<T>::search_pattern)
+*           STILL reads `scan_traits<T>::stride` bytes per iteration (up to 63B
+*           beyond `end` for 64B-stride paths: scalar / sse2 / sse41 / neon, up
+*           to 127B for AVX2's 128B stride, and up to 255B for AVX-512's 256B
+*           stride). If you cannot guarantee that readable tail past `end` (e.g.
+*           tight end-of-section / end-of-page buffer), copy with 256B padding
+*           (or 128B/64B per target path).
 *      3. Post-match read bounds:
 *         search_result() does NOT bounds-check `offset` or `size`. Ensure
 *         [match + offset, match + offset + size) is readable for match_constant
@@ -61,92 +70,125 @@
 *         "48", NOT "??", "4?", or "?8"). Patterns without one fail and return true.
 *      6. Runtime CPU dispatch:
 *         search_pattern*() does NOT check ISA support automatically. Before
-*         calling sse41 / avx2 / avx512 paths, guard with details::cpu_ok<T>()
-*         (where T is details::sse41 / details::avx2 / details::avx512).
+*         calling sse41 / avx2 / avx512 / neon paths, guard with
+*         details::cpu_ok<T>() (where T is details::sse41 / details::avx2 /
+*         details::avx512 / details::neon), or pass match_mode::auto_select.
+*         On ARM64, cpu_ok<details::neon>() is always true (NEON is mandatory);
+*         on ARM32, it checks Windows PF_ARM_NEON_INSTRUCTIONS_AVAILABLE or
+*         Linux getauxval(AT_HWCAP) & HWCAP_NEON.
 *      7. Build & macro notes:
 *         - Requires C++20 (/std:c++20 or -std=c++20).
 *         - `search_pattern_avx512` and `match_mode::avx512` exist only when
 *           HEXMATCH_HAS_AVX512 == 1.
+*         - ARM/NEON: `HEXMATCH_ARCH_ARM64` / `HEXMATCH_ARCH_ARM32` detect the
+*           target architecture; `HEXMATCH_HAS_NEON` is enabled on ARM64 and
+*           when `__ARM_NEON` / `__ARM_NEON__` is defined. `match_mode::neon`
+*           uses 16B `uint8x16_t` blocks with a 64B outer scan stride (requires
+*           up to 63 readable bytes past `end`, same as scalar/SSE2/SSE4.1).
 *         - Use std::uint64_t for `address` when reading match_constant(size = 8)
-*           on x86 to avoid truncation.
+*           on 32-bit x86 / ARM32 to avoid truncation.
 *
 * Public API reference:
 *
-*      parser_pattern(const std::string_view& data,
-*                         std::vector<std::uint16_t>& buffer) -> bool
-*        Parses a hex signature (whitespace-separated tokens like "48 8B ?? 5?")
-*        into pattern words. Returns false on success, true on empty/invalid input.
+*      parser_pattern(data, buffer) -> bool
+*        Overloads for `data`:
+*          - const std::string_view& (hex signature like "48 8B ?? 5?")
+*          - std::span<const std::uint8_t> (exact raw bytes, mask = 0xFF)
+*          - any contiguous 1-byte integral / std::byte range
+*        Appends parsed words into `std::vector<std::uint16_t>& buffer`.
+*        Returns false on success, true on empty/invalid input.
 *
-*      Convenience wrappers (all accept pointer or integer `start`/`end`,
-*      `const std::string_view& keyword`, pointer or integer `address`, and
-*      optional `filter` defaulting to details::filter_default{}):
-*        search_pattern(start, end, keyword, index, offset, size, type, address, filter = {})         // scalar
-*        search_pattern_sse2(start, end, keyword, index, offset, size, type, address, filter = {})    // SSE2
-*        search_pattern_sse41(start, end, keyword, index, offset, size, type, address, filter = {})   // SSE4.1
-*        search_pattern_avx2(start, end, keyword, index, offset, size, type, address, filter = {})    // AVX2
-*        search_pattern_avx512(start, end, keyword, index, offset, size, type, address, filter = {})  // AVX-512 (if HEXMATCH_HAS_AVX512)
+*      Result specs & resolve_result(pos, spec):
+*        as_address{ offset = 0 }                                         -> R (default std::uint8_t*)
+*        as_relative<T = std::int32_t>{ offset = 0, disp_offset = 1,
+*                                       instr_size = 5 }                  -> R (default std::uint8_t*)
+*        as_value<Value>{ offset = 0 }                                    -> Value
+*        as_offset{ base = nullptr, offset = 0 }                          -> std::ptrdiff_t
+*        as_bytes{ offset = 0, length = 0 }                               -> std::span<const std::uint8_t>
+*        as_string{ offset = 0, max_len = 0 }                             -> std::string_view
+*        as_relative_value<Value, D = std::int32_t>{ offset = 0,
+*                                                    disp_offset = 1,
+*                                                    instr_size = 5 }     -> Value
 *
-*      Generic SIMD entry points (no default argument for `filter`; pass
-*      details::filter_default{}, nullptr, or a callable; `keyword` may be a
-*      hex string or a pre-parsed std::vector<std::uint16_t>):
-*        search_pattern_simd<T>(start, end, keyword, index, offset, size, type, address, filter)
-*          T is one of: details::scalar, details::sse2, details::sse41, details::avx2, details::avx512.
-*        search_pattern_simd(start, end, keyword, index, offset, size, type, mode, address, filter)
-*          mode is match_mode::{scalar, sse2, sse41, avx2, avx512}.
+*      Unified search_pattern(...) overloads:
+*        (`keyword` may be a hex string / std::string_view, std::vector<std::uint16_t>,
+*         or std::span<const std::uint16_t>; `range` is any contiguous trivially-copyable
+*         buffer such as vector/array/span/string/C-array; `mode` defaults to
+*         match_mode::auto_select.)
+*
+*        1. Classic bool-returning overloads (false = found, true = not found / error):
+*           search_pattern(start, end, keyword, index, offset, size, type, address,
+*                          filter = {}, mode = match_mode::auto_select) -> bool
+*           search_pattern(range, keyword, index, offset, size, type, address,
+*                          filter = {}, mode = match_mode::auto_select) -> bool
+*
+*        2. Address/pointer-returning overloads (returns `last` / range end if not found):
+*           search_pattern(first, last, keyword, index = 1,
+*                          mode = match_mode::auto_select, filter = {}) -> T
+*           search_pattern(first, last, keyword, filter, index = 0,
+*                          mode = match_mode::auto_select) -> T
+*           search_pattern(range, keyword, index = 1,
+*                          mode = match_mode::auto_select, filter = {}) -> std::uint8_t*
+*           search_pattern(range, keyword, filter, index = 0,
+*                          mode = match_mode::auto_select) -> std::uint8_t*
+*
+*        3. Result-spec overloads (returns {} if not found, else resolve_result(hit, spec)):
+*           search_pattern(first, last, keyword, spec, index = 1,
+*                          mode = match_mode::auto_select)
+*           search_pattern(range, keyword, spec, index = 1,
+*                          mode = match_mode::auto_select)
 *
 *      Parameters:
-*        start   : Start address (inclusive) of the readable scan range.
-*        end     : End address (exclusive) of the readable scan range.
-*        keyword : Pattern string (e.g. "E8 ?? ?? ?? ??") or pre-parsed vector.
-*        index   : 1-based match index to select (1 = first, 2 = second, ...).
-*                  Pass 0 with a filter returning false to enumerate all matches.
-*        offset  : Byte offset added to the match start before computing result.
-*        size    : match_constant only: bytes to read (must be 1, 2, 4, or 8);
-*                  ignored (pass 0) for match_address and match_imm.
-*        type    : match_address  -> result = match + offset
-*                  match_imm      -> result = (match + offset) + 5 + *(int32_t*)(match + offset + 1)
-*                  match_constant -> result = read<1/2/4/8 bytes>(match + offset)
-*        mode    : match_mode enum selecting the backend at runtime.
-*        address : Output reference (pointer or integer type).
-*        filter  : Optional callback bool(const std::uint8_t* pos, std::size_t nth).
-*                  `pos` is the match start; `nth` is 1-based. Return true to stop
-*                  and output `pos`, or false to continue searching.
+*        start/first : Start address (inclusive) of the readable scan range.
+*        end/last    : End address (exclusive) of the readable scan range.
+*        range       : Contiguous trivially-copyable buffer to scan as bytes.
+*        keyword     : Hex string, std::vector<std::uint16_t>, or std::span<const std::uint16_t>.
+*        index       : 1-based match index to select (1 = first, 2 = second, ...).
+*                      Pass 0 with a filter returning false to enumerate all matches.
+*        offset      : Byte offset added to the match start before computing result.
+*        size        : match_constant only: bytes to read (must be 1, 2, 4, or 8);
+*                      ignored (pass 0) for match_address and match_imm.
+*        type        : match_address  -> result = match + offset
+*                      match_imm      -> result = (match + offset) + 5 + *(int32_t*)(match + offset + 1)
+*                      match_constant -> result = read<1/2/4/8 bytes>(match + offset)
+*        spec        : One of the as_* result specs above.
+*        mode        : match_mode::{auto_select, scalar, sse2, sse41, avx2, avx512, neon}.
+*        address     : Output reference (pointer or integer type).
+*        filter      : Optional callable returning bool (true = stop, false = continue):
+*                      bool(const std::uint8_t* pos, std::size_t nth),
+*                      bool(const std::uint8_t* pos),
+*                      bool(std::ptrdiff_t pos, std::size_t nth), or
+*                      bool(std::ptrdiff_t pos); or details::filter_default{} / nullptr.
 *
-* Examples (assume `buf` is valid with at least 64B / 128B (AVX2) / 256B (AVX-512) readable bytes past `end`):
+* Examples (assume `buf` has up to 64B / 128B (AVX2) / 256B (AVX-512) readable past `end`):
 *
-*      // 1. Find first match address with AVX2 (guarded by cpu_ok):
+*      // 1. Classic bool API with runtime best SIMD (auto_select):
 *      void* addr = nullptr;
-*      if (details::cpu_ok<details::avx2>() &&
-*          !search_pattern_avx2(buf, end, "48 8B ?? ?? 89 5C 24 ??", 1, 0, 0, match_address, addr)) {
+*      if (!search_pattern(buf, end, "48 8B ?? ?? 89 5C 24 ??", 1, 0, 0, match_address, addr)) {
 *          // Found at `addr`
 *      }
 *
-*      // 2. Resolve rel32 call target (E8 rel32) with SSE2:
-*      std::uintptr_t target = 0;
-*      if (!search_pattern_sse2(buf, end, "E8 ?? ?? ?? ?? 48 85 C0", 1, 0, 0, match_imm, target)) {
+*      // 2. Resolve rel32 call target (E8 rel32) with a result spec:
+*      if (auto* target = search_pattern(buf, end, "E8 ?? ?? ?? ?? 48 85 C0", as_relative{})) {
 *          // Call target is in `target`
 *      }
 *
-*      // 3. Read an 8-byte constant at (match + 2) with scalar (no 64B tail needed):
-*      std::uint64_t value = 0;
-*      if (!search_pattern(buf, end, "48 B8 ?? ?? ?? ?? ?? ?? ?? ??", 1, 2, 8, match_constant, value)) {
-*          // Constant is in `value`
-*      }
+*      // 3. Read an 8-byte constant at (match + 2) from a container range:
+*      std::uint64_t value = search_pattern(buf_vec, "48 B8 ?? ?? ?? ?? ?? ?? ?? ??",
+*                                           as_value<std::uint64_t>{ 2 });
 *
-*      // 4. Pre-parse once and scan repeatedly with search_pattern_simd:
+*      // 4. Pre-parse once and scan repeatedly with an explicit backend:
 *      std::vector<std::uint16_t> pattern;
 *      if (!parser_pattern("55 48 8B EC ?? ?? 57", pattern)) {
-*          void* hit = nullptr;
-*          if (!search_pattern_simd<details::sse2>(buf, end, pattern, 1, 0, 0,
-*                                                  match_address, hit, details::filter_default{})) {
+*          auto* hit = search_pattern(buf, end, pattern, 1, match_mode::sse2);
+*          if (hit != end) {
 *              // Found at `hit`
 *          }
 *      }
 *
-*      // 5. Enumerate all matches with a filter callback:
+*      // 5. Enumerate all matches with a filter callback (index defaults to 0):
 *      std::vector<const std::uint8_t*> hits;
-*      void* unused = nullptr;
-*      search_pattern_sse2(buf, end, "48 89 5C 24 ??", 0, 0, 0, match_address, unused,
+*      search_pattern(buf, end, "48 89 5C 24 ??",
 *          [&hits](const std::uint8_t* pos, std::size_t) {
 *              hits.push_back(pos);
 *              return false; // keep scanning
@@ -175,30 +217,82 @@
 #include <assert.h>
 
 #if defined(_M_X64) || defined(_M_IX86) || defined(__x86_64__) || defined(__i386__)
-#   define HEXMATCH_ARCH_X86 1
-#else
-#   define HEXMATCH_ARCH_X86 0
-#endif
-
-#if defined(_M_ARM64) || defined(__aarch64__)
-#   define HEXMATCH_ARCH_ARM64 1
-#else
+#   define HEXMATCH_ARCH_X86   1
 #   define HEXMATCH_ARCH_ARM64 0
-#endif
-
-#if defined(_M_ARM) || defined(__arm__)
+#   define HEXMATCH_ARCH_ARM32 0
+#elif defined(_M_ARM64) || defined(__aarch64__)
+#   define HEXMATCH_ARCH_X86   0
+#   define HEXMATCH_ARCH_ARM64 1
+#   define HEXMATCH_ARCH_ARM32 0
+#elif defined(_M_ARM) || defined(__arm__)
+#   define HEXMATCH_ARCH_X86   0
+#   define HEXMATCH_ARCH_ARM64 0
 #   define HEXMATCH_ARCH_ARM32 1
 #else
+#   define HEXMATCH_ARCH_X86   0
+#   define HEXMATCH_ARCH_ARM64 0
 #   define HEXMATCH_ARCH_ARM32 0
+#endif
+
+#if defined(_MSC_VER) && !defined(__clang__)
+#   define HEXMATCH_MSVC 1
+#else
+#   define HEXMATCH_MSVC 0
+#endif
+
+// Define HEXMATCH_ENABLE_ALL_SIMD to 1 before including this header to force-enable
+// SSE4.1, AVX2, and AVX-512 code paths on x86 regardless of compiler ISA flags.
+#ifndef HEXMATCH_ENABLE_ALL_SIMD
+#   define HEXMATCH_ENABLE_ALL_SIMD 0
+#endif
+
+#ifndef HEXMATCH_HAS_SSE2
+#   if HEXMATCH_ARCH_X86 && (defined(_MSC_VER) || defined(__SSE2__) || defined(__x86_64__))
+#       define HEXMATCH_HAS_SSE2 1
+#   else
+#       define HEXMATCH_HAS_SSE2 0
+#   endif
+#endif
+
+#ifndef HEXMATCH_HAS_SSE41
+#   if HEXMATCH_ARCH_X86 && (HEXMATCH_ENABLE_ALL_SIMD || HEXMATCH_MSVC || defined(__SSE4_1__))
+#       define HEXMATCH_HAS_SSE41 1
+#   else
+#       define HEXMATCH_HAS_SSE41 0
+#   endif
+#endif
+
+#ifndef HEXMATCH_HAS_AVX2
+#   if HEXMATCH_ARCH_X86 && (HEXMATCH_ENABLE_ALL_SIMD || HEXMATCH_MSVC || defined(__AVX2__))
+#       define HEXMATCH_HAS_AVX2 1
+#   else
+#       define HEXMATCH_HAS_AVX2 0
+#   endif
+#endif
+
+#ifndef HEXMATCH_HAS_AVX512
+#   if HEXMATCH_ARCH_X86 && (HEXMATCH_ENABLE_ALL_SIMD || HEXMATCH_MSVC || (defined(__AVX512F__) && defined(__AVX512BW__)))
+#       define HEXMATCH_HAS_AVX512 1
+#   else
+#       define HEXMATCH_HAS_AVX512 0
+#   endif
+#endif
+
+#ifndef HEXMATCH_HAS_NEON
+#   if HEXMATCH_ARCH_ARM64 || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#       define HEXMATCH_HAS_NEON 1
+#   else
+#       define HEXMATCH_HAS_NEON 0
+#   endif
 #endif
 
 #if HEXMATCH_ARCH_X86
 #   include <immintrin.h>
-#elif HEXMATCH_ARCH_ARM64 || defined(__ARM_NEON) || defined(__ARM_NEON__)
+#elif HEXMATCH_HAS_NEON
 #   include <arm_neon.h>
 #endif
 
-#if defined(_MSC_VER) && (HEXMATCH_ARCH_ARM64 || HEXMATCH_ARCH_ARM32)
+#if defined(_MSC_VER)
 #   include <intrin.h>
 #endif
 
@@ -208,7 +302,9 @@
 #endif
 
 #ifdef _WIN32
-#   define WIN32_LEAN_AND_MEAN
+#   ifndef WIN32_LEAN_AND_MEAN
+#       define WIN32_LEAN_AND_MEAN
+#   endif
 #   ifndef NOMINMAX
 #       define NOMINMAX
 #   endif
@@ -232,72 +328,13 @@
 
 #if defined(_MSC_VER)
 #   define HEXMATCH_FORCEINLINE __forceinline
+#   define HEXMATCH_NOINLINE    __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 #   define HEXMATCH_FORCEINLINE inline __attribute__((always_inline))
+#   define HEXMATCH_NOINLINE    __attribute__((noinline))
 #else
 #   define HEXMATCH_FORCEINLINE inline
-#endif
-
-#if defined(_MSC_VER)
-#   define HEXMATCH_NOINLINE __declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-#   define HEXMATCH_NOINLINE __attribute__((noinline))
-#else
 #   define HEXMATCH_NOINLINE
-#endif
-
-// Define HEXMATCH_ENABLE_ALL_SIMD before including this header to force-enable
-// SSE4.1, AVX2, and AVX-512 code paths on x86 regardless of compiler ISA flags.
-#ifndef HEXMATCH_HAS_SSE2
-#   if HEXMATCH_ARCH_X86 && (defined(_MSC_VER) || defined(__SSE2__) || defined(__x86_64__))
-#       define HEXMATCH_HAS_SSE2 1
-#   else
-#       define HEXMATCH_HAS_SSE2 0
-#   endif
-#endif
-
-#ifndef HEXMATCH_HAS_NEON
-#   if HEXMATCH_ARCH_ARM64 || defined(__ARM_NEON) || defined(__ARM_NEON__)
-#       define HEXMATCH_HAS_NEON 1
-#   else
-#       define HEXMATCH_HAS_NEON 0
-#   endif
-#endif
-
-#if defined(HEXMATCH_ENABLE_ALL_SIMD) && HEXMATCH_ARCH_X86
-#   ifndef HEXMATCH_HAS_SSE41
-#       define HEXMATCH_HAS_SSE41 1
-#   endif
-#   ifndef HEXMATCH_HAS_AVX2
-#       define HEXMATCH_HAS_AVX2 1
-#   endif
-#   ifndef HEXMATCH_HAS_AVX512
-#       define HEXMATCH_HAS_AVX512 1
-#   endif
-#else
-#   ifndef HEXMATCH_HAS_SSE41
-#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || defined(__SSE4_1__))
-#           define HEXMATCH_HAS_SSE41 1
-#       else
-#           define HEXMATCH_HAS_SSE41 0
-#       endif
-#   endif
-
-#   ifndef HEXMATCH_HAS_AVX2
-#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || defined(__AVX2__))
-#           define HEXMATCH_HAS_AVX2 1
-#       else
-#           define HEXMATCH_HAS_AVX2 0
-#       endif
-#   endif
-
-#   ifndef HEXMATCH_HAS_AVX512
-#       if HEXMATCH_ARCH_X86 && ((defined(_MSC_VER) && !defined(__clang__)) || (defined(__AVX512F__) && defined(__AVX512BW__)))
-#           define HEXMATCH_HAS_AVX512 1
-#       else
-#           define HEXMATCH_HAS_AVX512 0
-#       endif
-#   endif
 #endif
 
 #ifndef CastSet
@@ -685,6 +722,36 @@ static bool parser_pattern(const std::string_view& data,
     }
 
     return false;
+}
+
+static bool parser_pattern(std::span<const std::uint8_t> data,
+                           std::vector<std::uint16_t>& buffer)
+{
+    if (data.empty()) {
+        return true;
+    }
+
+    for (std::uint8_t b : data) {
+        buffer.push_back(static_cast<std::uint16_t>(MAKEWORD(b, 0xFF)));
+    }
+
+    return false;
+}
+
+template <typename T>
+    requires (std::ranges::contiguous_range<const T> &&
+sizeof(std::ranges::range_value_t<const T>) == 1 &&
+(std::is_integral_v<std::ranges::range_value_t<const T>> ||
+ std::is_same_v<std::ranges::range_value_t<const T>, std::byte>) &&
+    !std::is_convertible_v<const T&, std::string_view> &&
+    !std::is_same_v<std::remove_cvref_t<T>, std::span<const std::uint8_t>>)
+    static bool parser_pattern(const T& data,
+                               std::vector<std::uint16_t>& buffer)
+{
+    return parser_pattern(
+        std::span<const std::uint8_t>(
+            reinterpret_cast<const std::uint8_t*>(std::data(data)), std::size(data)),
+        buffer);
 }
 
 namespace details
@@ -1275,73 +1342,34 @@ namespace details
     };
 #endif
 
-#if HEXMATCH_HAS_NEON
-    template <> struct simd_traits<neon>
+#if HEXMATCH_HAS_SSE41
+    template <> struct simd_traits<sse41>
     {
-        using type = uint8x16_t;
+        using type = __m128i;
         using mask_type = std::uint16_t;
 
         static constexpr std::size_t block = sizeof(type);
-        static inline type cmpeq(type a, type b) noexcept { return vceqq_u8(a, b); }
-        static inline type band(type a, type b) noexcept { return vandq_u8(a, b); }
-        static inline type bor(type a, type b) noexcept { return vorrq_u8(a, b); }
-        static inline mask_type movemask(type a) noexcept
-        {
-            alignas(16) static constexpr std::uint8_t weights[16] = {
-                1, 2, 4, 8, 16, 32, 64, 128,
-                1, 2, 4, 8, 16, 32, 64, 128
-            };
-            const uint8x16_t masked = vandq_u8(a, vld1q_u8(weights));
-#if HEXMATCH_ARCH_ARM64
-            const std::uint8_t lo = vaddv_u8(vget_low_u8(masked));
-            const std::uint8_t hi = vaddv_u8(vget_high_u8(masked));
-#else
-            uint8x8_t lo_v = vpadd_u8(vget_low_u8(masked), vget_low_u8(masked));
-            lo_v = vpadd_u8(lo_v, lo_v);
-            lo_v = vpadd_u8(lo_v, lo_v);
-            uint8x8_t hi_v = vpadd_u8(vget_high_u8(masked), vget_high_u8(masked));
-            hi_v = vpadd_u8(hi_v, hi_v);
-            hi_v = vpadd_u8(hi_v, hi_v);
-            const std::uint8_t lo = vget_lane_u8(lo_v, 0);
-            const std::uint8_t hi = vget_lane_u8(hi_v, 0);
-#endif
-            return static_cast<mask_type>(static_cast<std::uint16_t>(lo) | (static_cast<std::uint16_t>(hi) << 8));
-        }
-        static inline bool testz(type a) noexcept
-        {
-#if HEXMATCH_ARCH_ARM64
-            return vmaxvq_u8(a) == 0;
-#else
-            const uint32x4_t v = vreinterpretq_u32_u8(a);
-            const uint32x2_t o = vorr_u32(vget_low_u32(v), vget_high_u32(v));
-            return vget_lane_u32(vpmax_u32(o, o), 0) == 0;
-#endif
-        }
-        static inline type set1(std::uint8_t v) noexcept { return vdupq_n_u8(v); }
-        static inline type load(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
-        static inline type load_aligned(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline type cmpeq(type a, type b) noexcept { return _mm_cmpeq_epi8(a, b); }
+        static inline type band(type a, type b) noexcept { return _mm_and_si128(a, b); }
+        static inline type bor(type a, type b) noexcept { return _mm_or_si128(a, b); }
+        static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm_movemask_epi8(a)); }
+        static inline bool testz(type a) noexcept { return _mm_testz_si128(a, a) != 0; }
+        static inline type set1(std::uint8_t v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
+        static inline type load(const void* p) noexcept { return _mm_loadu_si128(static_cast<const type*>(p)); }
+        static inline type load_aligned(const void* p) noexcept { return _mm_load_si128(static_cast<const type*>(p)); }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
-            return movemask(vceqq_u8(a, b));
+            return static_cast<mask_type>(_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)));
         }
         static inline mask_type cmpeq_mask(type a, type b, type c, type d) noexcept
         {
-            return movemask(vandq_u8(vceqq_u8(a, b), vceqq_u8(c, d)));
+            return static_cast<mask_type>(_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi8(a, b),
+                                                                          _mm_cmpeq_epi8(c, d))));
         }
         static inline bool equal(type a, type b) noexcept
         {
             return cmpeq_mask(a, b) == 0xFFFF;
         }
-        static inline bool match(type mem, type pat, type mask) noexcept
-        {
-            return testz(vandq_u8(veorq_u8(mem, pat), mask));
-        }
-    };
-#endif
-
-#if HEXMATCH_HAS_SSE41
-    template <> struct simd_traits<sse41> : simd_traits<sse2>
-    {
         static inline bool match(type mem, type pat, type mask) noexcept
         {
             return _mm_testz_si128(_mm_xor_si128(mem, pat), mask) != 0;
@@ -1421,6 +1449,70 @@ namespace details
     };
 #endif
 
+#if HEXMATCH_HAS_NEON
+    template <> struct simd_traits<neon>
+    {
+        using type = uint8x16_t;
+        using mask_type = std::uint16_t;
+
+        static constexpr std::size_t block = sizeof(type);
+        static inline type cmpeq(type a, type b) noexcept { return vceqq_u8(a, b); }
+        static inline type band(type a, type b) noexcept { return vandq_u8(a, b); }
+        static inline type bor(type a, type b) noexcept { return vorrq_u8(a, b); }
+        static inline mask_type movemask(type a) noexcept
+        {
+            alignas(16) static constexpr std::uint8_t weights[16] = {
+                1, 2, 4, 8, 16, 32, 64, 128,
+                1, 2, 4, 8, 16, 32, 64, 128
+            };
+            const uint8x16_t masked = vandq_u8(a, vld1q_u8(weights));
+#if HEXMATCH_ARCH_ARM64
+            const std::uint8_t lo = vaddv_u8(vget_low_u8(masked));
+            const std::uint8_t hi = vaddv_u8(vget_high_u8(masked));
+#else
+            uint8x8_t lo_v = vpadd_u8(vget_low_u8(masked), vget_low_u8(masked));
+            lo_v = vpadd_u8(lo_v, lo_v);
+            lo_v = vpadd_u8(lo_v, lo_v);
+            uint8x8_t hi_v = vpadd_u8(vget_high_u8(masked), vget_high_u8(masked));
+            hi_v = vpadd_u8(hi_v, hi_v);
+            hi_v = vpadd_u8(hi_v, hi_v);
+            const std::uint8_t lo = vget_lane_u8(lo_v, 0);
+            const std::uint8_t hi = vget_lane_u8(hi_v, 0);
+#endif
+            return static_cast<mask_type>(static_cast<std::uint16_t>(lo) | (static_cast<std::uint16_t>(hi) << 8));
+        }
+        static inline bool testz(type a) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vmaxvq_u8(a) == 0;
+#else
+            const uint32x4_t v = vreinterpretq_u32_u8(a);
+            const uint32x2_t o = vorr_u32(vget_low_u32(v), vget_high_u32(v));
+            return vget_lane_u32(vpmax_u32(o, o), 0) == 0;
+#endif
+        }
+        static inline type set1(std::uint8_t v) noexcept { return vdupq_n_u8(v); }
+        static inline type load(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline type load_aligned(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline mask_type cmpeq_mask(type a, type b) noexcept
+        {
+            return movemask(vceqq_u8(a, b));
+        }
+        static inline mask_type cmpeq_mask(type a, type b, type c, type d) noexcept
+        {
+            return movemask(vandq_u8(vceqq_u8(a, b), vceqq_u8(c, d)));
+        }
+        static inline bool equal(type a, type b) noexcept
+        {
+            return cmpeq_mask(a, b) == 0xFFFF;
+        }
+        static inline bool match(type mem, type pat, type mask) noexcept
+        {
+            return testz(vandq_u8(veorq_u8(mem, pat), mask));
+        }
+    };
+#endif
+
     template <typename T>
     struct matcher
     {
@@ -1446,23 +1538,45 @@ namespace details
 
         static inline context prepare(const std::vector<std::uint16_t>& keyword)
         {
-            const std::size_t count = (keyword.size() + block - 1) / block;
+            // Partition the pattern into `blocks` full SIMD blocks plus an optional
+            // trailing partial block of `tail` bytes (0..block-1).
+            const std::size_t size = keyword.size();
+            const std::size_t blocks = size / block;
+            const std::size_t tail = size % block;
+            const std::size_t count = blocks + (tail != 0 ? 1 : 0);
 
+            // Start offset of the tail block:
+            // - For patterns >= block: align to the end of the pattern (size - block)
+            //   so match() can load a full block strictly inside [pos, pos + size).
+            // - For patterns < block: start at 0; remaining bytes stay zero-padded.
+            const std::size_t tail_pos = (size >= block) ? (size - block) : 0;
+
+            // Allocate zero-initialized, block-aligned pattern/mask pairs.
             context ctx{ std::vector<block_pair>(count),
-                         keyword.size(),
-                         keyword.size() / block,
-                         keyword.size() % block,
-                         keyword.size() >= block ? keyword.size() - block : 0,
-                         keyword.size() / block * block
-            };
+                         size, blocks, tail, tail_pos, blocks * block };
 
-            for (std::size_t i = 0; i < count; ++i) {
-                const std::size_t block_offset = i * block;
-                const std::size_t block_size = std::min<std::size_t>(block, keyword.size() - block_offset);
-                for (std::size_t j = 0; j < block_size; ++j) {
-                    const std::uint16_t word = keyword[block_offset + j];
-                    ctx.pairs[i].pattern[j] = LOBYTE(word);      // value
-                    ctx.pairs[i].mask[j] = HIBYTE(word);         // mask, see "Pattern word layout"
+            // Pack every complete block into separate value (low byte) and mask
+            // (high byte) arrays; see "Pattern word layout" at the top of this header.
+            for (std::size_t i = 0; i < blocks; ++i) {
+                const std::size_t base = i * block;
+                for (std::size_t j = 0; j < block; ++j) {
+                    const std::uint16_t word = keyword[base + j];
+                    ctx.pairs[i].pattern[j] = LOBYTE(word);
+                    ctx.pairs[i].mask[j] = HIBYTE(word);
+                }
+            }
+
+            // Pack the trailing block (stored at ctx.pairs[blocks]):
+            // - When blocks != 0: copy a full `block` ending at `size`, overlapping
+            //   the end of the previous full block so match() needs no bounds check.
+            // - When blocks == 0: copy only `tail` bytes; the rest stay 0 (wildcard)
+            //   so a full-block load (when remain >= block) ignores trailing bytes.
+            if (tail != 0) {
+                const std::size_t n = (blocks != 0) ? block : tail;
+                for (std::size_t j = 0; j < n; ++j) {
+                    const std::uint16_t word = keyword[tail_pos + j];
+                    ctx.pairs[blocks].pattern[j] = LOBYTE(word);
+                    ctx.pairs[blocks].mask[j] = HIBYTE(word);
                 }
             }
 
@@ -1470,13 +1584,13 @@ namespace details
         }
 
         static inline bool match(const std::uint8_t* pos,   // Candidate match start
-                                 std::size_t cursor,        // Bytes remaining from `pos` to the end of the scan range
+                                 std::size_t remain,        // Bytes remaining from `pos` to the end of the scan range
                                  const context& ctx         // Pre-split pattern/mask blocks (see prepare())
         ) noexcept
         {
             // Compare every complete block of the pattern with one vector operation.
-            // These loads stay inside [pos, pos + pattern_size), so they are in range
-            // as long as `pos` is a valid match start.
+            // These loads stay inside [pos, pos + ctx.blocks * block), so they are
+            // always in range as long as `pos` is a valid match start.
             for (std::size_t i = 0; i < ctx.blocks; ++i) {
                 const auto& pair = ctx.pairs[i];
                 if (!traits::match(traits::load(pos + i * block),
@@ -1486,27 +1600,45 @@ namespace details
                 }
             }
 
-            if (ctx.tail > cursor) [[unlikely]] {
+            // Reject candidates where the remaining bytes cannot hold the full pattern.
+            // This also guards the tail comparison below against reading past `pos + remain`.
+            if (ctx.size > remain) [[unlikely]] {
                 return false;
             }
 
-            // Tail: the last `ctx.tail` pattern bytes (pattern_size % block), if any.
-            // Fast path: load a whole block at the tail and compare it with a single
-            // vector operation. The pattern/mask of the tail block are zero-padded,
-            // so the bytes beyond the pattern are wildcards and never affect the result.
-            // This reads up to (block - tail) bytes past the end of the pattern, so it is
-            // only allowed when enough bytes remain after `pos + ctx.offset`.
-            if (cursor >= ctx.offset + block && ctx.tail != 0) {
-                assert(ctx.blocks == ctx.pairs.size() - 1);
-                return traits::match(traits::load(pos + ctx.offset),
-                                     traits::load_aligned(ctx.pairs[ctx.blocks].pattern.data()),
-                                     traits::load_aligned(ctx.pairs[ctx.blocks].mask.data()));
+            // No trailing partial block: all bytes were already verified by the loop above.
+            if (ctx.tail == 0) {
+                return true;
             }
 
-            // Slow path: compare the tail byte by byte, never touching memory beyond
-            // the pattern. Used when a full-block load is not safe.
+            // Tail fast path (single full-block SIMD load, zero loop):
+            // - When ctx.blocks != 0 (pattern length >= block): prepare() aligns the tail
+            //   block to the end of the pattern (ctx.tail_pos = ctx.size - block). Its load
+            //   covers [pos + size - block, pos + size), strictly inside the pattern and
+            //   always safe regardless of `remain` (overlapping bytes already matched).
+            // - When ctx.blocks == 0 && remain >= block (short pattern with enough room):
+            //   ctx.tail_pos is 0, and trailing bytes beyond ctx.tail have mask == 0
+            //   (wildcards) so loading a full block at `pos` is both safe and exact.
+            const auto& tail_pair = ctx.pairs[ctx.blocks];
+            if (ctx.blocks != 0 || remain >= block) [[likely]] {
+                return traits::match(traits::load(pos + ctx.tail_pos),
+                                     traits::load_aligned(tail_pair.pattern.data()),
+                                     traits::load_aligned(tail_pair.mask.data()));
+            }
+
+            // Commented out: do NOT use an unconditional full-block SIMD load here.
+            // Reaching this point means ctx.blocks == 0 && remain < block, so
+            // traits::load(pos) would read (block - remain) bytes past the end of the
+            // scan range and can fault on a page/guard boundary or trigger ASan.
+            //return traits::match(traits::load(pos),
+            //                     traits::load_aligned(tail_pair.pattern.data()),
+            //                     traits::load_aligned(tail_pair.mask.data()));
+
+            // Tail slow path (ctx.blocks == 0 && remain < block):
+            // Compare the remaining `ctx.tail` bytes one by one so memory past
+            // `pos + ctx.tail` (<= `pos + remain`) is never touched.
             for (std::size_t i = 0; i < ctx.tail; ++i) {
-                if (static_cast<std::uint8_t>(pos[ctx.offset + i] & ctx.pairs[ctx.blocks].mask[i]) != ctx.pairs[ctx.blocks].pattern[i]) {
+                if (static_cast<std::uint8_t>(pos[i] & tail_pair.mask[i]) != tail_pair.pattern[i]) {
                     return false;
                 }
             }
@@ -1652,11 +1784,11 @@ namespace details
     };
 
 #if HEXMATCH_HAS_SSE2
-    // SSE2 / SSE4.1 (4 x 16B = 64B)
-    template <typename T>
-    struct scan_traits_sse
+    // SSE2 (4 x 16B = 64B)
+    template <>
+    struct scan_traits<sse2>
     {
-        using traits = simd_traits<T>;
+        using traits = simd_traits<sse2>;
         using vec_t = typename traits::type;
         static constexpr std::size_t stride = 64;
 
@@ -1687,7 +1819,7 @@ namespace details
                                          traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
                                                       traits::cmpeq(traits::load(p1 + 48), v1)));
 
-            return !traits::testz(traits::bor(h01, h23));
+            return _mm_movemask_epi8(traits::bor(h01, h23)) != 0;
         }
 
         static HEXMATCH_FORCEINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
@@ -1701,18 +1833,14 @@ namespace details
                 | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 48), v0, traits::load(p1 + 48), v1)) << 48);
         }
     };
+#endif
 
-    template <> struct scan_traits<sse2> : scan_traits_sse<sse2> {};
-#endif
 #if HEXMATCH_HAS_SSE41
-    template <> struct scan_traits<sse41> : scan_traits_sse<sse41> {};
-#endif
-#if HEXMATCH_HAS_NEON
-    // NEON (4 x 16B = 64B)
+    // SSE4.1 (4 x 16B = 64B, uses PTEST)
     template <>
-    struct scan_traits<neon>
+    struct scan_traits<sse41>
     {
-        using traits = simd_traits<neon>;
+        using traits = simd_traits<sse41>;
         using vec_t = typename traits::type;
         static constexpr std::size_t stride = 64;
 
@@ -1726,14 +1854,7 @@ namespace details
 
         static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
         {
-#if defined(__GNUC__) || defined(__clang__)
-            __builtin_prefetch(cursor + distance, 0, 3);
-#elif defined(_MSC_VER)
-            __prefetch(cursor + distance);
-#else
-            (void)cursor;
-            (void)distance;
-#endif
+            _mm_prefetch(reinterpret_cast<const char*>(cursor + distance), _MM_HINT_T0);
         }
 
         static HEXMATCH_FORCEINLINE bool cmpeq_mask(const std::uint8_t* p0,
@@ -1750,7 +1871,8 @@ namespace details
                                          traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
                                                       traits::cmpeq(traits::load(p1 + 48), v1)));
 
-            return !traits::testz(traits::bor(h01, h23));
+            const auto acc = traits::bor(h01, h23);
+            return _mm_testz_si128(acc, acc) == 0;
         }
 
         static HEXMATCH_FORCEINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
@@ -1863,6 +1985,65 @@ namespace details
                                                                vec_t v1) noexcept
         {
             return traits::cmpeq_mask(traits::load(p0), v0, traits::load(p1), v1);
+        }
+    };
+#endif
+
+#if HEXMATCH_HAS_NEON
+    // NEON (4 x 16B = 64B)
+    template <>
+    struct scan_traits<neon>
+    {
+        using traits = simd_traits<neon>;
+        using vec_t = typename traits::type;
+        static constexpr std::size_t stride = 64;
+
+        static constexpr std::size_t prefetch_distance(std::size_t bytes) noexcept
+        {
+            if (bytes <= 64u * 1024)         return 2048;       // L1 / small
+            if (bytes <= 2u * 1024 * 1024)   return 4096;       // L2
+            if (bytes <= 64u * 1024 * 1024)  return 16384;      // L3
+            return 8192;                                        // DRAM
+        }
+
+        static HEXMATCH_FORCEINLINE void prefetch(const std::uint8_t* cursor, std::size_t distance) noexcept
+        {
+#if defined(__GNUC__) || defined(__clang__)
+            __builtin_prefetch(cursor + distance, 0, 3);
+#elif defined(_MSC_VER)
+            __prefetch(cursor + distance);
+#else
+            (void)cursor;
+            (void)distance;
+#endif
+        }
+
+        static HEXMATCH_FORCEINLINE bool cmpeq_mask(const std::uint8_t* p0,
+                                                    const std::uint8_t* p1,
+                                                    vec_t v0,
+                                                    vec_t v1) noexcept
+        {
+            const auto h01 = traits::bor(traits::band(traits::cmpeq(traits::load(p0 + 0), v0),
+                                                      traits::cmpeq(traits::load(p1 + 0), v1)),
+                                         traits::band(traits::cmpeq(traits::load(p0 + 16), v0),
+                                                      traits::cmpeq(traits::load(p1 + 16), v1)));
+            const auto h23 = traits::bor(traits::band(traits::cmpeq(traits::load(p0 + 32), v0),
+                                                      traits::cmpeq(traits::load(p1 + 32), v1)),
+                                         traits::band(traits::cmpeq(traits::load(p0 + 48), v0),
+                                                      traits::cmpeq(traits::load(p1 + 48), v1)));
+
+            return !traits::testz(traits::bor(h01, h23));
+        }
+
+        static HEXMATCH_FORCEINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
+                                                               const std::uint8_t* p1,
+                                                               vec_t v0,
+                                                               vec_t v1) noexcept
+        {
+            return static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 0), v0, traits::load(p1 + 0), v1))
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 16), v0, traits::load(p1 + 16), v1)) << 16)
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 32), v0, traits::load(p1 + 32), v1)) << 32)
+                | (static_cast<std::uint64_t>(traits::cmpeq_mask(traits::load(p0 + 48), v0, traits::load(p1 + 48), v1)) << 48);
         }
     };
 #endif
@@ -2070,37 +2251,6 @@ namespace details
 
         return true;
     }
-}
-
-static bool parser_pattern(std::span<const std::uint8_t> data,
-                           std::vector<std::uint16_t>& buffer)
-{
-    if (data.empty()) {
-        return true;
-    }
-
-    if (buffer.empty()) {
-        buffer.reserve(buffer.size() + data.size());
-    }
-
-    for (std::uint8_t b : data) {
-        buffer.push_back(static_cast<std::uint16_t>(MAKEWORD(b, 0xFF)));
-    }
-
-    return false;
-}
-
-template <typename T>
-    requires (details::is_byte_buffer_v<T> &&
-!details::is_text_v<T> &&
-!std::is_same_v<std::remove_cvref_t<T>, std::span<const std::uint8_t>>)
-static bool parser_pattern(const T& data,
-                           std::vector<std::uint16_t>& buffer)
-{
-    const auto bytes = std::as_bytes(std::span{ std::data(data), std::size(data) });
-    return parser_pattern(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()),
-                          buffer
-    );
 }
 
 template <typename R = std::uint8_t*, typename T>

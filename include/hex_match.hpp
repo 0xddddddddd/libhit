@@ -713,6 +713,20 @@ namespace details
     template <typename R>
     inline constexpr bool is_container_buffer_v = is_container_buffer<std::remove_reference_t<R>>::value;
 
+    template <typename T>
+    inline constexpr bool is_byte_type_v = sizeof(T) == 1 && (std::is_integral_v<T> || std::is_same_v<T, std::byte>);
+
+    template <typename R, typename = void>
+    struct is_byte_buffer : std::false_type {};
+
+    template <typename R>
+    struct is_byte_buffer<R, std::void_t<decltype(std::data(std::declval<const R&>())),
+        decltype(std::size(std::declval<const R&>()))>>
+        : std::bool_constant<is_byte_type_v<std::remove_cv_t<std::remove_pointer_t<decltype(std::data(std::declval<const R&>()))>>>> {};
+
+    template <typename R>
+    inline constexpr bool is_byte_buffer_v = is_byte_buffer<std::remove_reference_t<R>>::value;
+
     // ---------------------------------------------------------------------
     // CPU feature detection: skip unsupported instruction sets instead of
     // crashing with an illegal instruction
@@ -2056,6 +2070,37 @@ namespace details
 
         return true;
     }
+}
+
+static bool parser_pattern(std::span<const std::uint8_t> data,
+                           std::vector<std::uint16_t>& buffer)
+{
+    if (data.empty()) {
+        return true;
+    }
+
+    if (buffer.empty()) {
+        buffer.reserve(buffer.size() + data.size());
+    }
+
+    for (std::uint8_t b : data) {
+        buffer.push_back(static_cast<std::uint16_t>(MAKEWORD(b, 0xFF)));
+    }
+
+    return false;
+}
+
+template <typename T>
+    requires (details::is_byte_buffer_v<T> &&
+!details::is_text_v<T> &&
+!std::is_same_v<std::remove_cvref_t<T>, std::span<const std::uint8_t>>)
+static bool parser_pattern(const T& data,
+                           std::vector<std::uint16_t>& buffer)
+{
+    const auto bytes = std::as_bytes(std::span{ std::data(data), std::size(data) });
+    return parser_pattern(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()),
+                          buffer
+    );
 }
 
 template <typename R = std::uint8_t*, typename T>

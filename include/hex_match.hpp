@@ -1533,17 +1533,17 @@ namespace details
             std::size_t blocks;                                 // 完整块数
             std::size_t tail;                                   // 尾部字节数
             std::size_t tail_pos;
-            std::size_t offset;
         };
 
         static inline context prepare(const std::vector<std::uint16_t>& keyword)
         {
+            const std::size_t count = (keyword.size() + block - 1) / block;
+
             // Partition the pattern into `blocks` full SIMD blocks plus an optional
             // trailing partial block of `tail` bytes (0..block-1).
             const std::size_t size = keyword.size();
             const std::size_t blocks = size / block;
             const std::size_t tail = size % block;
-            const std::size_t count = blocks + (tail != 0 ? 1 : 0);
 
             // Start offset of the tail block:
             // - For patterns >= block: align to the end of the pattern (size - block)
@@ -1553,30 +1553,17 @@ namespace details
 
             // Allocate zero-initialized, block-aligned pattern/mask pairs.
             context ctx{ std::vector<block_pair>(count),
-                         size, blocks, tail, tail_pos, blocks * block };
+                         size, blocks, tail, tail_pos };
 
-            // Pack every complete block into separate value (low byte) and mask
-            // (high byte) arrays; see "Pattern word layout" at the top of this header.
-            for (std::size_t i = 0; i < blocks; ++i) {
-                const std::size_t base = i * block;
-                for (std::size_t j = 0; j < block; ++j) {
-                    const std::uint16_t word = keyword[base + j];
-                    ctx.pairs[i].pattern[j] = LOBYTE(word);
-                    ctx.pairs[i].mask[j] = HIBYTE(word);
-                }
-            }
-
-            // Pack the trailing block (stored at ctx.pairs[blocks]):
-            // - When blocks != 0: copy a full `block` ending at `size`, overlapping
-            //   the end of the previous full block so match() needs no bounds check.
-            // - When blocks == 0: copy only `tail` bytes; the rest stay 0 (wildcard)
-            //   so a full-block load (when remain >= block) ignores trailing bytes.
-            if (tail != 0) {
-                const std::size_t n = (blocks != 0) ? block : tail;
-                for (std::size_t j = 0; j < n; ++j) {
-                    const std::uint16_t word = keyword[tail_pos + j];
-                    ctx.pairs[blocks].pattern[j] = LOBYTE(word);
-                    ctx.pairs[blocks].mask[j] = HIBYTE(word);
+            for (std::size_t i = 0; i < count; ++i) {
+                // On the tail block (i == blocks, only reachable when tail != 0),
+                // align to tail_pos (size - block for patterns >= block, or 0 otherwise).
+                std::size_t block_offset = (i == blocks) ? tail_pos : (i * block);
+                std::size_t block_size = std::min<std::size_t>(block, size - block_offset);
+                for (std::size_t j = 0; j < block_size; ++j) {
+                    std::uint16_t word = keyword[block_offset + j];
+                    ctx.pairs[i].pattern[j] = LOBYTE(word);     // value
+                    ctx.pairs[i].mask[j] = HIBYTE(word);        // mask, see "Pattern word layout"
                 }
             }
 

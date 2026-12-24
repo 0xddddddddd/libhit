@@ -38,53 +38,59 @@
 *      1. Valid scan range:
 *         [start, end) MUST be a valid, readable half-open memory range with
 *         start < end and keyword_length <= (end - start).
-*      2. Scan tail safety (matcher vs. outer pre-filter loop):
-*         - Pattern verification (details::matcher<T>::match) is bounds-safe and
-*           requires NO padding past `end`:
-*             * Rejects candidates when `ctx.size > remain`.
-*             * For patterns >= `block` (ctx.blocks != 0), the tail block is
-*               end-aligned (ctx.tail_pos = ctx.size - block), so the final SIMD
-*               load stays strictly inside [pos, pos + ctx.size).
-*             * For short patterns < `block` (ctx.blocks == 0), a full-block SIMD
-*               load is used only when `remain >= block`; when `remain < block`,
-*               it falls back to a byte-by-byte loop over [pos, pos + ctx.tail).
-*         - Outer anchor pre-filter loop (details::scanner<T>::search_pattern)
-*           STILL reads `scan_traits<T>::stride` bytes per iteration (up to 63B
-*           beyond `end` for 64B-stride paths: scalar / sse2 / sse41 / neon, up
-*           to 127B for AVX2's 128B stride, and up to 255B for AVX-512's 256B
-*           stride). If you cannot guarantee that readable tail past `end` (e.g.
-*           tight end-of-section / end-of-page buffer), copy with 256B padding
-*           (or 128B/64B per target path).
+*      2. Scan tail safety & minimum range (NO padding past `end` required):
+*         - Caller precondition: `(end - start) >= scan_traits<T>::stride`
+*           (64B for scalar / sse2 / sse41 / neon, 128B for avx2, 256B for avx512).
+*           Because the main loop computes `cursor_last = end - stride`, ranges
+*           shorter than `stride` would underflow `cursor_last` before `start`.
+*         - Outer anchor pre-filter loop (details::scanner<T>::search_pattern):
+*           Stops at `cursor_tail <= end - stride`, so every SIMD load in the
+*           main loop stays strictly inside [start, end).
+*         - Final partial tail block (details::anchor<T>::impl::match_tail):
+*           When `base = cursor_head - anchor_prev_off <= last`, copies only the
+*           remaining `rem = min(end - cursor_tail, stride)` bytes into zero-padded
+*           `alignas(64)` stack buffers `b0` / `b1`, reuses cmpeq_mask /
+*           cmpeq_mask64 / match_mask64, and masks off zero-padded lanes in the
+*           last 64B sub-window so `0x00` anchors never produce false matches.
+*           No bytes past `end` are read and no valid match start is skipped.
+*         - Pattern verification (details::matcher<T>::match):
+*           Rejects candidates with `ctx.size > remain`. For patterns >= `block`,
+*           the tail block is end-aligned (ctx.tail_pos = ctx.size - block) so
+*           the final SIMD load stays strictly inside [pos, pos + ctx.size). For
+*           short patterns < `block`, a full-block SIMD load is used only when
+*           `remain >= block`; when `remain < block`, it compares byte-by-byte
+*           over [pos, pos + ctx.tail).
 *      3. Post-match read bounds:
 *         search_result() does NOT bounds-check `offset` or `size`. Ensure
 *         [match + offset, match + offset + size) is readable for match_constant
 *         (size must be 1, 2, 4, or 8) and [match + offset, match + offset + 5)
 *         is readable for match_imm (reads int32_t rel32 at match + offset + 1).
 *      4. Inverted return convention (DO NOT MISREAD):
-*         parser_pattern() and ALL search_pattern*() functions return:
+*         parser_pattern() and the bool-returning search_pattern() overloads return:
 *           false -> SUCCESS (valid signature / match found)
 *           true  -> FAILURE (invalid or empty signature / no anchor / not found)
-*         Always check `if (!search_pattern_avx2(...))` for a hit, NOT `if (...)`.
+*         Always check `if (!search_pattern(..., match_address, addr))` for a hit,
+*         NOT `if (...)`.
 *      5. Exact-byte anchor required:
 *         Every pattern MUST contain at least one exact byte (mask == 0xFF, e.g.
 *         "48", NOT "??", "4?", or "?8"). Patterns without one fail and return true.
 *      6. Runtime CPU dispatch:
-*         search_pattern*() does NOT check ISA support automatically. Before
-*         calling sse41 / avx2 / avx512 / neon paths, guard with
-*         details::cpu_ok<T>() (where T is details::sse41 / details::avx2 /
+*         When passing an explicit match_mode (sse41 / avx2 / avx512 / neon) to
+*         search_pattern(), it does NOT check ISA support automatically. Guard
+*         with details::cpu_ok<T>() (where T is details::sse41 / details::avx2 /
 *         details::avx512 / details::neon), or pass match_mode::auto_select.
 *         On ARM64, cpu_ok<details::neon>() is always true (NEON is mandatory);
 *         on ARM32, it checks Windows PF_ARM_NEON_INSTRUCTIONS_AVAILABLE or
 *         Linux getauxval(AT_HWCAP) & HWCAP_NEON.
 *      7. Build & macro notes:
 *         - Requires C++20 (/std:c++20 or -std=c++20).
-*         - `search_pattern_avx512` and `match_mode::avx512` exist only when
-*           HEXMATCH_HAS_AVX512 == 1.
+*         - `match_mode::avx512` exists only when HEXMATCH_HAS_AVX512 == 1.
 *         - ARM/NEON: `HEXMATCH_ARCH_ARM64` / `HEXMATCH_ARCH_ARM32` detect the
 *           target architecture; `HEXMATCH_HAS_NEON` is enabled on ARM64 and
 *           when `__ARM_NEON` / `__ARM_NEON__` is defined. `match_mode::neon`
-*           uses 16B `uint8x16_t` blocks with a 64B outer scan stride (requires
-*           up to 63 readable bytes past `end`, same as scalar/SSE2/SSE4.1).
+*           uses 16B `uint8x16_t` blocks with a 64B outer scan stride (no padding
+*           past `end` required; requires `(end - start) >= 64`, same as
+*           scalar/SSE2/SSE4.1).
 *         - Use std::uint64_t for `address` when reading match_constant(size = 8)
 *           on 32-bit x86 / ARM32 to avoid truncation.
 *
@@ -113,7 +119,7 @@
 *      Unified search_pattern(...) overloads:
 *        (`keyword` may be a hex string / std::string_view, std::vector<std::uint16_t>,
 *         or std::span<const std::uint16_t>; `range` is any contiguous trivially-copyable
-*         buffer such as vector/array/span/string/C-array; `mode` defaults to
+*         buffer such as a vector, array, span, string, or C array; `mode` defaults to
 *         match_mode::auto_select.)
 *
 *        1. Classic bool-returning overloads (false = found, true = not found / error):
@@ -160,7 +166,7 @@
 *                      bool(std::ptrdiff_t pos, std::size_t nth), or
 *                      bool(std::ptrdiff_t pos); or details::filter_default{} / nullptr.
 *
-* Examples (assume `buf` has up to 64B / 128B (AVX2) / 256B (AVX-512) readable past `end`):
+* Examples (assume `(end - start) >= 64B / 128B (AVX2) / 256B (AVX-512)`; no padding past `end` required):
 *
 *      // 1. Classic bool API with runtime best SIMD (auto_select):
 *      void* addr = nullptr;
@@ -1570,67 +1576,78 @@ namespace details
             return ctx;
         }
 
-        static inline bool match(const std::uint8_t* pos,   // Candidate match start
-                                 std::size_t remain,        // Bytes remaining from `pos` to the end of the scan range
-                                 const context& ctx         // Pre-split pattern/mask blocks (see prepare())
-        ) noexcept
+        // Compares a single `block`-byte window at `pos` against a pre-packed pattern/mask pair.
+        // Caller must guarantee at least `block` readable bytes starting at `pos`.
+        static HEXMATCH_FORCEINLINE bool match_block(const std::uint8_t* pos,
+                                                     const block_pair& pair) noexcept
         {
-            // Compare every complete block of the pattern with one vector operation.
-            // These loads stay inside [pos, pos + ctx.blocks * block), so they are
-            // always in range as long as `pos` is a valid match start.
-            for (std::size_t i = 0; i < ctx.blocks; ++i) {
-                const auto& pair = ctx.pairs[i];
-                if (!traits::match(traits::load(pos + i * block),
-                                   traits::load_aligned(pair.pattern.data()),
-                                   traits::load_aligned(pair.mask.data()))) {
+            return traits::match(traits::load(pos),
+                                 traits::load_aligned(pair.pattern.data()),
+                                 traits::load_aligned(pair.mask.data()));
+        }
+
+        // Fast SIMD tail check using the pre-aligned tail block at `ctx.tail_pos`.
+        // Safe when `ctx.blocks != 0` (covers [pos + size - block, pos + size)) or
+        // when `ctx.blocks == 0 && remain >= block` (trailing bytes have mask == 0).
+        static HEXMATCH_FORCEINLINE bool match_tail_simd(const std::uint8_t* pos,
+                                                         const context& ctx) noexcept
+        {
+            return match_block(pos + ctx.tail_pos, ctx.pairs[ctx.blocks]);
+        }
+
+        // Compares all complete `block`-byte chunks of the pattern in order.
+        // Returns false on the first mismatch.
+        static HEXMATCH_FORCEINLINE bool match_full_blocks(const std::uint8_t* pos,
+                                                           const context& ctx) noexcept
+        {
+            for (std::size_t i = 0; i < ctx.blocks; ++i)
+            {
+                if (!match_block(pos + i * block, ctx.pairs[i])) {
                     return false;
                 }
             }
 
-            // Reject candidates where the remaining bytes cannot hold the full pattern.
-            // This also guards the tail comparison below against reading past `pos + remain`.
-            if (ctx.size > remain) [[unlikely]] {
-                return false;
-            }
+            return true;
+        }
 
-            // No trailing partial block: all bytes were already verified by the loop above.
-            if (ctx.tail == 0) {
-                return true;
-            }
-
-            // Tail fast path (single full-block SIMD load, zero loop):
-            // - When ctx.blocks != 0 (pattern length >= block): prepare() aligns the tail
-            //   block to the end of the pattern (ctx.tail_pos = ctx.size - block). Its load
-            //   covers [pos + size - block, pos + size), strictly inside the pattern and
-            //   always safe regardless of `remain` (overlapping bytes already matched).
-            // - When ctx.blocks == 0 && remain >= block (short pattern with enough room):
-            //   ctx.tail_pos is 0, and trailing bytes beyond ctx.tail have mask == 0
-            //   (wildcards) so loading a full block at `pos` is both safe and exact.
+        // Byte-by-byte tail fallback used only when `ctx.blocks == 0 && remain < block`,
+        // where a full-block SIMD load would read past the end of the scan range.
+        static inline bool match_tail_scalar(const std::uint8_t* pos,
+                                             const context& ctx) noexcept
+        {
             const auto& tail_pair = ctx.pairs[ctx.blocks];
-            if (ctx.blocks != 0 || remain >= block) [[likely]] {
-                return traits::match(traits::load(pos + ctx.tail_pos),
-                                     traits::load_aligned(tail_pair.pattern.data()),
-                                     traits::load_aligned(tail_pair.mask.data()));
-            }
 
-            // Commented out: do NOT use an unconditional full-block SIMD load here.
-            // Reaching this point means ctx.blocks == 0 && remain < block, so
-            // traits::load(pos) would read (block - remain) bytes past the end of the
-            // scan range and can fault on a page/guard boundary or trigger ASan.
-            //return traits::match(traits::load(pos),
-            //                     traits::load_aligned(tail_pair.pattern.data()),
-            //                     traits::load_aligned(tail_pair.mask.data()));
-
-            // Tail slow path (ctx.blocks == 0 && remain < block):
-            // Compare the remaining `ctx.tail` bytes one by one so memory past
-            // `pos + ctx.tail` (<= `pos + remain`) is never touched.
-            for (std::size_t i = 0; i < ctx.tail; ++i) {
+            for (std::size_t i = 0; i < ctx.tail; ++i)
+            {
                 if (static_cast<std::uint8_t>(pos[i] & tail_pair.mask[i]) != tail_pair.pattern[i]) {
                     return false;
                 }
             }
 
             return true;
+        }
+
+        // Verifies the full pattern starting at `pos` with `remain` readable bytes left.
+        // Checks complete blocks first, then dispatches the trailing partial block to
+        // either the full-block SIMD path or the bounds-safe scalar fallback.
+        static inline bool match(const std::uint8_t* pos,
+                                 std::size_t remain,
+                                 const context& ctx) noexcept
+        {
+            if (!match_full_blocks(pos, ctx))
+                return false;
+
+            if (ctx.tail == 0)
+                return true;
+
+            if (ctx.size > remain) [[unlikely]]
+                return false;
+
+            if (ctx.blocks != 0 || remain >= block) [[likely]] {
+                return match_tail_simd(pos, ctx);
+            }
+
+            return match_tail_scalar(pos, ctx);
         }
     };
 
@@ -1653,7 +1670,8 @@ namespace details
                 keyword.size(),
             };
 
-            for (std::size_t i = 0, n = keyword.size(); i < n; ++i) {
+            for (std::size_t i = 0, n = keyword.size(); i < n; ++i)
+            {
                 const std::uint16_t word = keyword[i];
                 ctx.patterns.push_back(LOBYTE(word));      // value
                 ctx.masks.push_back(HIBYTE(word));         // mask, see "Pattern word layout"
@@ -1664,7 +1682,8 @@ namespace details
 
         static inline bool match(const std::uint8_t* pos, std::size_t, const context& ctx) noexcept
         {
-            for (std::size_t i = 0, n = ctx.size; i < n; ++i) {
+            for (std::size_t i = 0, n = ctx.size; i < n; ++i)
+            {
                 if (static_cast<std::uint8_t>(pos[i] & ctx.masks[i]) != ctx.patterns[i]) {
                     return false;
                 }
@@ -1740,7 +1759,8 @@ namespace details
 
             std::uint64_t bits = 0;
 
-            for (std::size_t j = 0; j < stride; j += traits::block) {
+            for (std::size_t j = 0; j < stride; j += traits::block)
+            {
                 vec_t d = (traits::load(p0 + j) ^ v0) | (traits::load(p1 + j) ^ v1);
                 vec_t z = static_cast<vec_t>(~(((d & lo7) + lo7) | d | lo7));
                 bits |= static_cast<std::uint64_t>(static_cast<vec_t>((z >> 7) * magic)
@@ -1759,7 +1779,8 @@ namespace details
             constexpr vec_t highs = static_cast<vec_t>(0x8080808080808080ULL);
             vec_t acc0 = 0, acc1 = 0;
 
-            for (std::size_t j = 0; j < stride; j += traits::block * 2) {
+            for (std::size_t j = 0; j < stride; j += traits::block * 2)
+            {
                 vec_t d0 = (traits::load(p0 + j) ^ v0) | (traits::load(p1 + j) ^ v1);
                 vec_t d1 = (traits::load(p0 + j + traits::block) ^ v0) | (traits::load(p1 + j + traits::block) ^ v1);
                 acc0 |= (d0 - ones) & ~d0;
@@ -2046,13 +2067,43 @@ namespace details
 
             using matcher_t = matcher<T>;
 
-            template <typename U>
-            static inline auto cmpeq_mask(std::uint8_t* prev_pos, std::uint8_t* next_pos, U prev, U next)
+            // Walks a 64-bit candidate bitmap for the 64B sub-window at `sub` from
+            // lowest set bit to highest. Verifies each candidate with matcher_t::match()
+            // and stops when `filter` returns true or the 1-based `index` is reached.
+            // Returns the matched address, or nullptr if no candidate matches.
+            template <typename F>
+            static HEXMATCH_FORCEINLINE std::uint8_t* match_mask64(std::uint64_t m,
+                                                                   std::uint8_t* sub,
+                                                                   std::uint8_t* end,
+                                                                   std::size_t remain,
+                                                                   const typename matcher_t::context& ctx,
+                                                                   std::size_t& matches,
+                                                                   std::size_t index,
+                                                                   F&& filter)
             {
-                return static_cast<mask_t>(traits::cmpeq_mask(traits::load(prev_pos), prev,
-                                                              traits::load(next_pos), next));
+                // Iterate over set bits using Brian Kernighan's trick (clears lowest set bit).
+                for (; m; m &= (m - 1))
+                {
+                    std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
+                    std::uint8_t* cursor = sub + bit;
+                    // Candidates are strictly increasing; once one passes `end`, the rest do too.
+                    if (cursor > end) [[unlikely]] {
+                        return nullptr;
+                    }
+
+                    // Verify full pattern and notify filter / check target match index.
+                    if (matcher_t::match(cursor, remain - bit, ctx) &&
+                        (details::notify(filter, cursor, ++matches) || matches == index)) {
+                        return cursor;
+                    }
+                }
+
+                return nullptr;
             }
 
+            // Scans one full `stride` block in 64B sub-windows, builds a 64-bit anchor
+            // candidate bitmap per sub-window, and delegates verification to match_mask64().
+            // Caller must guarantee `stride` readable bytes at both `cursor_head` and `cursor_tail`.
             template <typename F>
             static HEXMATCH_NOINLINE std::uint8_t* match(std::uint8_t* pos,                     // Start address of the current stride block
                                                          std::uint8_t* end,                     // Last valid match start (inclusive), i.e. range_end - pattern_size
@@ -2067,36 +2118,78 @@ namespace details
                                                          F&& filter
             )
             {
-                // Walk each 64B sub-window and its 64-bit candidate bitmap from lowest
-                // set bit to highest. Candidate addresses are strictly increasing.
+                // Walk each 64B sub-window in ascending address order.
                 for (std::size_t off = 0; off < scan_traits<T>::stride; off += 64)
                 {
                     std::uint8_t* sub = pos + off;
 
+                    // Stop once the sub-window starts past the last valid match position.
                     if (sub > end) [[unlikely]] {
                         break;
                     }
 
+                    // Build exact 64-bit dual-anchor hit bitmap for this sub-window.
                     std::uint64_t m = scan_traits<T>::cmpeq_mask64(cursor_head + off,
                                                                    cursor_tail + off,
                                                                    anchor_v_prev,
                                                                    anchor_v_next);
-                    for (; m; m &= (m - 1))
-                    {
-                        std::size_t bit = static_cast<std::size_t>(std::countr_zero(m));
-                        std::uint8_t* cursor = sub + bit;
-                        // The bitmap covers a whole 64B sub-window, but near the end of the scan
-                        // range the high bits map to starts whose pattern would extend past the
-                        // range. Candidates are increasing, so once one is out of range, all the
-                        // remaining ones are too: stop here.
-                        if (cursor > end) [[unlikely]] {
-                            return nullptr;
-                        }
+                    if (std::uint8_t* hit = match_mask64(m, sub, end, remain - off,
+                                                         ctx, matches, index, std::forward<F>(filter))) {
+                        return hit;
+                    }
+                }
 
-                        if (matcher_t::match(cursor, remain - off - bit, ctx) &&
-                            (details::notify(filter, cursor, ++matches) || matches == index)) {
-                            return cursor;
-                        }
+                return nullptr;
+            }
+
+            // SIMD tail path: copies the remaining (< stride) bytes into zero-padded
+            // stack buffers and reuses cmpeq_mask / cmpeq_mask64 / match_mask64.
+            // Zero-padded positions past `rem` are masked out so 0x00 anchors never produce false matches.
+            template <typename F>
+            static HEXMATCH_NOINLINE std::uint8_t* match_tail(std::uint8_t* pos,                     // cursor_head - anchor_prev_off
+                                                              std::uint8_t* last,                    // end - keyword.size()
+                                                              std::size_t remain,                    // end - pos
+                                                              const std::uint8_t* cursor_head,       // pos + anchor_prev_off
+                                                              const std::uint8_t* cursor_tail,       // pos + anchor_next_off
+                                                              const std::uint8_t* end,
+                                                              type_t anchor_v_prev,
+                                                              type_t anchor_v_next,
+                                                              const typename matcher_t::context& ctx,
+                                                              std::size_t& matches,
+                                                              std::size_t index,
+                                                              F&& filter
+            )
+            {
+                if (cursor_tail >= end)
+                    return nullptr;
+
+                constexpr std::size_t stride = scan_traits<T>::stride;
+                const std::size_t rem = std::min<std::size_t>(static_cast<std::size_t>(end - cursor_tail), stride);
+
+                alignas(64) std::uint8_t b0[stride]{};
+                alignas(64) std::uint8_t b1[stride]{};
+                std::memcpy(b0, cursor_head, rem);
+                std::memcpy(b1, cursor_tail, rem);
+
+                if (!scan_traits<T>::cmpeq_mask(b0, b1, anchor_v_prev, anchor_v_next))
+                    return nullptr;
+
+                for (std::size_t off = 0; off < rem; off += 64)
+                {
+                    std::uint8_t* sub = pos + off;
+                    if (sub > last) [[unlikely]] {
+                        break;
+                    }
+
+                    std::uint64_t m = scan_traits<T>::cmpeq_mask64(b0 + off, b1 + off, anchor_v_prev, anchor_v_next);
+                    std::size_t sub_rem = rem - off;
+                    if (sub_rem < 64) {
+                        m &= (std::uint64_t{ 1 } << sub_rem) - 1;
+                    }
+
+                    if (std::uint8_t* hit = match_mask64(m, sub, last, remain - off,
+                                                         ctx, matches, index, std::forward<F>(filter))) {
+                        return hit;
                     }
                 }
 
@@ -2122,8 +2215,14 @@ namespace details
                                           F&& filter                                 // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searchin
         )
         {
+            constexpr std::size_t stride = details::scan_traits<T>::stride;
+
             if (start >= end || keyword.empty() ||
                 keyword.size() > static_cast<std::size_t>(end - start)) {
+                return true;
+            }
+
+            if (static_cast<std::size_t>(end - start) < stride) {
                 return true;
             }
 
@@ -2133,26 +2232,57 @@ namespace details
             if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off))
                 return true;
 
+
             auto matcher_context = details::matcher<T>::prepare(keyword);
 
+            // Exact byte values of the two chosen anchors (mask == 0xFF).
+            // Extracted from the low byte of each pattern word.
             std::uint8_t anchor_b_prev = LOBYTE(keyword[anchor_prev_off]);
             std::uint8_t anchor_b_next = LOBYTE(keyword[anchor_next_off]);
 
+            // Each anchor byte broadcast across all lanes of a SIMD register (or SWAR word)
+            // for parallel equality checks in cmpeq_mask() / cmpeq_mask64().
             auto anchor_v_prev = details::simd_traits<T>::set1(anchor_b_prev);
             auto anchor_v_next = details::simd_traits<T>::set1(anchor_b_next);
 
+            // Matched start address; stays nullptr until a candidate passes full verification
+            // and satisfies either the filter callback or the requested 1-based `index`.
             std::uint8_t* pos = nullptr;
+
+            // Last valid match start address (inclusive). Any candidate strictly past `last`
+            // would extend past `end` and cannot hold the full pattern.
             std::uint8_t* last = end - keyword.size();
+
+            // Running 1-based count of full pattern matches seen so far across both the
+            // main loop and match_tail().
             std::size_t matches = 0;
 
+            // Software prefetch look-ahead distance (in bytes), tuned to the scan size
+            // (L1 / L2 / L3 / DRAM) by scan_traits<T>::prefetch_distance().
             std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(static_cast<std::size_t>(end - start));
 
+            // Sliding window pointer for the earlier anchor (always equals `base + anchor_prev_off`).
+            // Advances by `stride` bytes per iteration; subtract `anchor_prev_off` to recover `base`.
             std::uint8_t* cursor_head = start + anchor_prev_off;
-            std::uint8_t* cursor_tail = start + anchor_next_off;
-            std::uint8_t* cursor_last = last + anchor_prev_off;
 
-            for (; cursor_head <= cursor_last; cursor_head += details::scan_traits<T>::stride,
-                 cursor_tail += details::scan_traits<T>::stride)
+            // Sliding window pointer for the later anchor (always equals `base + anchor_next_off`).
+            // Because `anchor_next_off >= anchor_prev_off`, this hits `end` first and drives the loop bound.
+            std::uint8_t* cursor_tail = start + anchor_next_off;
+
+            // Upper bound (inclusive) for `cursor_tail` so every main-loop iteration satisfies
+            // `cursor_tail + stride <= end` (guaranteed safe because `end - start >= stride`).
+            // Any remaining bytes after the loop are handled by anchor<T>::impl::match_tail().
+            std::uint8_t* cursor_last = end - stride;
+
+            // Main scan loop (full `stride` windows only):
+            // - Prefetches ahead along the scan range to hide memory latency.
+            // - Fast dual-anchor pre-filter: skips the entire `stride` block if no byte
+            //   position matches both anchor bytes simultaneously.
+            // - On a hit, delegates to anchor<T>::impl::match() to build exact 64B
+            //   candidate bitmaps and verify the full pattern.
+            // - Guaranteed in bounds because `cursor_tail <= end - stride` ensures
+            //   `cursor_tail + stride <= end` on every iteration.
+            for (; cursor_tail <= cursor_last; cursor_head += stride, cursor_tail += stride)
             {
                 details::scan_traits<T>::prefetch(cursor_head, pf_distance);
                 {
@@ -2177,11 +2307,25 @@ namespace details
                 }
             }
 
-            if (pos == nullptr) {
-                return true;
+            if (pos) {
+                return search_result(pos, offset, address, size, type);
             }
 
-            return search_result(pos, offset, address, size, type);
+            // Final partial tail block (fewer than `stride` bytes left after `cursor_tail`):
+            // - Recovers the first unscanned pattern start address from `cursor_head`.
+            // - If no match was found yet and at least one valid start remains (`base <= last`),
+            //   copies only the remaining readable bytes into zero-padded stack buffers and
+            //   reuses the SIMD anchor/bitmap pipeline without reading past `end`.
+            if (std::uint8_t* base = cursor_head - anchor_prev_off; base <= last)
+            {
+                pos = details::anchor<T>::impl::match_tail(base, last, static_cast<std::size_t>(end - base),
+                                                           cursor_head, cursor_tail, end,
+                                                           anchor_v_prev, anchor_v_next,
+                                                           matcher_context, matches, index,
+                                                           std::forward<F>(filter));
+            }
+
+            return pos ? search_result(pos, offset, address, size, type) : true;
         }
     };
 

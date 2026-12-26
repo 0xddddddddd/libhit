@@ -1746,7 +1746,7 @@ namespace details
          *      into contiguous bits.
          *
          * Notes:
-         *   - Assumes little-endian byte order.
+         *   - Supports both little-endian and big-endian byte order via std::endian::native.
          *   - No bounds checking: `stride` bytes must be readable at both p0 and p1.
          */
         static HEXMATCH_NOINLINE std::uint64_t cmpeq_mask64(const std::uint8_t* p0,
@@ -1754,8 +1754,15 @@ namespace details
                                                             vec_t v0,
                                                             vec_t v1) noexcept
         {
+            static_assert(std::endian::native == std::endian::little ||
+                          std::endian::native == std::endian::big,
+                          "mixed-endian platforms are not supported");
+
+            constexpr bool is_be = (std::endian::native == std::endian::big);
             constexpr vec_t lo7 = static_cast<vec_t>(0x7F7F7F7F7F7F7F7FULL);
-            constexpr vec_t magic = static_cast<vec_t>(sizeof(vec_t) == 8 ? 0x0102040810204080ULL : 0x01020408ULL);
+            constexpr vec_t magic = static_cast<vec_t>(sizeof(vec_t) == 8
+                                                       ? (is_be ? 0x8040201008040201ULL : 0x0102040810204080ULL)
+                                                       : (is_be ? 0x08040201ULL : 0x01020408ULL));
 
             std::uint64_t bits = 0;
 

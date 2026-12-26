@@ -2311,7 +2311,7 @@ namespace details
             // Any remaining bytes after the loop are handled by anchor<T>::impl::match_tail().
             std::uint8_t* cursor_last = end - stride;
 
-             // Main scan loop (full `stride` windows only). Ranges shorter than
+            // Main scan loop (full `stride` windows only). Ranges shorter than
             // `stride` skip the loop and are handled entirely by match_tail().
             if (static_cast<std::size_t>(end - start) < stride) {
                 goto tail;

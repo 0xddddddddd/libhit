@@ -800,6 +800,32 @@ namespace details
     template <typename R>
     inline constexpr bool is_byte_buffer_v = is_byte_buffer<std::remove_reference_t<R>>::value;
 
+    // Validate a pattern byte mask.
+    // Per the pattern word layout, each nibble is either fully compared (0xF)
+    // or fully wildcarded (0x0), so only 0x00 / 0x0F / 0xF0 / 0xFF are valid.
+    static constexpr inline bool is_valid_byte_mask(std::uint8_t mask) noexcept
+    {
+        // 每个 nibble 的 4 位必须全 0 或全 1：
+        // 检查 nibble 内部相邻位是否一致，忽略跨 nibble 的 bit3 / bit7
+        return ((mask ^ (mask >> 1)) & 0x77u) == 0;
+    }
+
+    // Return the canonical pattern byte: bits outside the mask are cleared so
+    // SIMD and scalar comparisons cannot diverge on non-canonical pattern words.
+    static constexpr inline std::uint8_t canonical_pattern_byte(std::uint8_t mask,
+                                                                std::uint8_t pattern) noexcept
+    {
+        return static_cast<std::uint8_t>(pattern & mask);
+    }
+
+    // Check a memory byte against a masked pattern byte.
+    static constexpr inline bool mask_match_byte(std::uint8_t value,
+                                                 std::uint8_t mask,
+                                                 std::uint8_t pattern) noexcept
+    {
+        return canonical_pattern_byte(mask, value) == canonical_pattern_byte(mask, pattern);
+    }
+
     // ---------------------------------------------------------------------
     // CPU feature detection: skip unsupported instruction sets instead of
     // crashing with an illegal instruction
@@ -1266,7 +1292,10 @@ namespace details
                                    std::vector<std::uint16_t>& buffer
         ) noexcept
         {
-            if (keyword.empty()) {
+            if (keyword.empty() ||
+                std::ranges::any_of(keyword, [] (std::uint16_t w) noexcept {
+                return !is_valid_byte_mask(HIBYTE(w));
+            })) {
                 return true;
             }
 
@@ -1283,7 +1312,10 @@ namespace details
                                    std::vector<std::uint16_t>& buffer
         )
         {
-            if (keyword.empty()) {
+            if (keyword.empty() ||
+                std::ranges::any_of(keyword, [] (std::uint16_t w) noexcept {
+                return !is_valid_byte_mask(HIBYTE(w));
+            })) {
                 return true;
             }
 
@@ -1568,8 +1600,9 @@ namespace details
                 std::size_t block_size = std::min<std::size_t>(block, size - block_offset);
                 for (std::size_t j = 0; j < block_size; ++j) {
                     std::uint16_t word = keyword[block_offset + j];
-                    ctx.pairs[i].pattern[j] = LOBYTE(word);     // value
                     ctx.pairs[i].mask[j] = HIBYTE(word);        // mask, see "Pattern word layout"
+                    ctx.pairs[i].pattern[j] = canonical_pattern_byte(
+                        HIBYTE(word), LOBYTE(word));            // canonicalize value
                 }
             }
 
@@ -1619,7 +1652,7 @@ namespace details
 
             for (std::size_t i = 0; i < ctx.tail; ++i)
             {
-                if (static_cast<std::uint8_t>(pos[i] & tail_pair.mask[i]) != tail_pair.pattern[i]) {
+                if (!mask_match_byte(pos[i], tail_pair.mask[i], tail_pair.pattern[i])) {
                     return false;
                 }
             }
@@ -1672,9 +1705,11 @@ namespace details
 
             for (std::size_t i = 0, n = keyword.size(); i < n; ++i)
             {
-                const std::uint16_t word = keyword[i];
-                ctx.patterns.push_back(LOBYTE(word));      // value
-                ctx.masks.push_back(HIBYTE(word));         // mask, see "Pattern word layout"
+                std::uint16_t word = keyword[i];
+                std::uint8_t mask = HIBYTE(word);
+                ctx.masks.push_back(mask);                 // mask, see "Pattern word layout"
+                ctx.patterns.push_back(
+                    canonical_pattern_byte(mask, LOBYTE(word))); // canonicalized value
             }
 
             return ctx;
@@ -1684,7 +1719,7 @@ namespace details
         {
             for (std::size_t i = 0, n = ctx.size; i < n; ++i)
             {
-                if (static_cast<std::uint8_t>(pos[i] & ctx.masks[i]) != ctx.patterns[i]) {
+                if (!mask_match_byte(pos[i], ctx.masks[i], ctx.patterns[i])) {
                     return false;
                 }
             }

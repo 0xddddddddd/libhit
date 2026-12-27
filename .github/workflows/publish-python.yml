@@ -43,6 +43,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up QEMU for ARM emulation
         if: runner.os == 'Linux' && matrix.archs != 'x86_64'
@@ -89,6 +91,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v7.1.0
         with:

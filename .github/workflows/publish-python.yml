@@ -64,6 +64,18 @@ jobs:
           # armv7l default manylinux_2_31 uses GCC 9.4 (no C++20 <span>);
           # manylinux_2_35 uses GCC 11 (C++20 support), requires glibc >= 2.35.
           CIBW_MANYLINUX_ARMV7L_IMAGE: quay.io/pypa/manylinux_2_35_armv7l:latest
+          # Ubuntu 22.04-based armv7l image has GCC 11 (libstdc++ std::views::split
+          # incompatibility with C++20); install GCC 12 at build time instead of
+          # maintaining a custom image. Other Linux images (dnf/apk) skip this.
+          CIBW_BEFORE_ALL_LINUX: |
+            if command -v apt-get >/dev/null 2>&1; then
+              apt-get update
+              apt-get install -y --no-install-recommends gcc-12 g++-12
+              update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 200
+              update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 200
+              update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 200
+              update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 200
+            fi
           CIBW_TEST_COMMAND: python -c "import libhit; assert libhit.find(b'\x90'*16 + b'\x48\x8b\x05' + b'\x90'*16, '48 8b 05') == 16"
 
       - uses: actions/upload-artifact@v7.0.2

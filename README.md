@@ -22,55 +22,57 @@
 
 ### 系统 / 架构支持
 
-| 系统 / 架构 | C++ 头文件库 | SIMD 后端 | Python wheel (`cp311-abi3`) | 易语言支持库 | 说明 |
-| --- | :---: | --- | :---: | :---: | --- |
-| Windows x86 (Win32) | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ (`win32`) | ✅ (`v142` / `v145`) | CI 构建 |
-| Windows x64 (AMD64) | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ (`win_amd64`) | ❌（仅 x86） | CI 构建 |
-| Windows ARM64 | ✅ | scalar / NEON | ✅ (`win_arm64`) | ❌ | `windows-11-arm` CI 构建（cibuildwheel ARM64 目前偏实验性） |
-| Linux x86_64 | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ manylinux / musllinux | ❌ | CI 构建（QEMU 用于 ARM 交叉模拟） |
-| Linux aarch64 | ✅ | scalar / NEON | ✅ manylinux / musllinux | ❌ | CI 构建（QEMU） |
-| Linux armv7l | ✅ | scalar / NEON（编译时启用 `__ARM_NEON`） | ✅ manylinux_2_35 / musllinux_1_2 | ❌ | CI 构建（QEMU） |
-| 其他平台 | ❌（仅 scalar 回退，未在 CI 验证） | scalar | ❌ | ❌ | 后续视需求扩展 |
+| 平台 | C++ | x86 SIMD | NEON | Python | 易语言 |
+| --- | :---: | :---: | :---: | :---: | :---: |
+| Windows x86 (Win32) | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Windows x64 (AMD64) | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Windows ARM64 | ✅ | ❌ | ✅ | ✅ | ❌ |
+| Linux x86_64 | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Linux aarch64 | ✅ | ❌ | ✅ | ✅ | ❌ |
+| Linux armv7l | ✅ | ❌ | ✅* | ✅ | ❌ |
+| 其他平台 | ❌ | ❌ | ❌ | ❌ | ❌ |
 
-说明：
-
-- x86 / x64 Linux 的 SIMD 后端能否编译取决于编译器 ISA 选项（`__SSE4_1__`、`__AVX2__`、`__AVX512F__` + `__AVX512BW__`）；MSVC x86/x64 会编译全部路径，但运行时仍需 CPU 支持并由 `auto_select` / `details::cpu_ok<T>()` 检查。
-- ARM64 上 NEON 为强制指令集，自动选择 `match_mode::neon`；ARM32/armv7l 需要编译器启用 NEON 宏才会编译 NEON 路径，否则使用 scalar。
-- Python wheel 为 `cp311-abi3`，支持 Python 3.11+。Linux 同时构建 manylinux（glibc）与 musllinux（musl），覆盖常见主流发行版。
+- `x86 SIMD`：scalar / SSE2 / SSE4.1 / AVX2 / AVX-512；编译可用性取决于编译器 ISA 选项，运行时仍需 CPU 支持。
+- `NEON`：ARM64 默认启用；`*` Linux armv7l 需编译时定义 `__ARM_NEON` / `__ARM_NEON__`，否则回退 scalar。
+- `Python`：`cp311-abi3` wheel（Python 3.11+）；Windows 标签 `win32` / `win_amd64` / `win_arm64`，Linux 同时提供 manylinux（glibc）与 musllinux（musl），armv7l manylinux 为 `manylinux_2_35`。
+- `易语言`：仅 Windows x86（Win32）支持库，提供 `v142` / `v145` 静态库与 FNE。
+- `其他平台`：仅头文件 scalar 路径可能在未验证平台编译，当前不在 CI 覆盖范围。
 
 ### API 支持矩阵
 
-| API / 功能 | Windows x86 | Windows x64 | Windows ARM64 | Linux x86_64 | Linux aarch64 | Linux armv7l |
+| API | Win x86 | Win x64 | Win ARM64 | Linux x64 | Linux ARM64 | Linux ARMv7 |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| C++ Header `search_pattern` / `parser_pattern` / `resolve_result` / `as_*` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| C++ 标量 `match_mode::scalar` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| C++ SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
-| C++ NEON (`match_mode::neon`) | ❌ | ❌ | ✅ | ❌ | ✅ | ✅（启用 NEON 编译） |
-| Python `compile` / `find` / `find_all` / `resolve_*` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 易语言 `ParserPattern` / `SearchPattern*` / `Resolve*` | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| 示例与测试工程 | ✅ | ✅ | ✅（头文件测试 / ARM64 交叉编译） | ✅ | ✅ | ✅ |
+| C++ Header API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++ scalar | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++ x86 SIMD | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| C++ NEON | ❌ | ❌ | ✅ | ❌ | ✅ | ✅* |
+| Python API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 易语言 API | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| 示例 / 测试 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-说明：
-
-- “✅”表示对应平台有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持该指令集，运行时请优先使用 `match_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
-- 易语言支持库当前仅面向 Windows x86（Win32）静态库/FNE，且不包含 ARM 版本。
+- `C++ Header API`：`search_pattern` / `parser_pattern` / `resolve_result` / `as_*`
+- `C++ x86 SIMD`：`sse2` / `sse41` / `avx2` / `avx512`；`C++ NEON`：`neon`
+- `Python API`：`compile` / `find` / `find_all` / `resolve_*`
+- `易语言 API`：`ParserPattern` / `SearchPattern*` / `Resolve*`
+- `*` armv7l NEON 需启用 NEON 编译宏。
+- “✅”表示有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持，运行时请优先使用 `match_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
 
 ### 平台与指令集宏
 
 头文件在包含时根据编译器和目标架构自动设置以下宏；所有 `HEXMATCH_ARCH_*` 宏互斥，只有一个为 `1`。
 
-| 宏 | 类型 | 含义 / 触发条件 |
-| --- | --- | --- |
-| `HEXMATCH_ARCH_X86` | 架构 | 目标为 x86/x64：`_M_X64`、`_M_IX86`、`__x86_64__` 或 `__i386__` |
-| `HEXMATCH_ARCH_ARM64` | 架构 | 目标为 ARM64：`_M_ARM64` 或 `__aarch64__` |
-| `HEXMATCH_ARCH_ARM32` | 架构 | 目标为 ARM32：`_M_ARM` 或 `__arm__` |
-| `HEXMATCH_MSVC` | 编译器 | MSVC 编译器（`_MSC_VER` 且非 `__clang__`）时为 `1` |
-| `HEXMATCH_ENABLE_ALL_SIMD` | 开关 | 默认为 `0`；在包含头文件前定义为 `1`，可在 x86/x64 上无视编译器 ISA 选项编译 SSE4.1 / AVX2 / AVX-512 路径 |
-| `HEXMATCH_HAS_SSE2` | 指令集 | x86/x64 且为 MSVC、定义了 `__SSE2__` 或 64 位 x86 时为 `1` |
-| `HEXMATCH_HAS_SSE41` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__SSE4_1__` 时为 `1` |
-| `HEXMATCH_HAS_AVX2` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__AVX2__` 时为 `1` |
-| `HEXMATCH_HAS_AVX512` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或同时定义 `__AVX512F__` 与 `__AVX512BW__` 时为 `1`（实现依赖 AVX-512BW） |
-| `HEXMATCH_HAS_NEON` | 指令集 | 目标为 ARM64，或定义了 `__ARM_NEON` / `__ARM_NEON__` 时为 `1` |
+| 宏 | 含义 / 触发条件 |
+| --- | --- |
+| `HEXMATCH_ARCH_X86` | 目标为 x86/x64：`_M_X64`、`_M_IX86`、`__x86_64__` 或 `__i386__` |
+| `HEXMATCH_ARCH_ARM64` | 目标为 ARM64：`_M_ARM64` 或 `__aarch64__` |
+| `HEXMATCH_ARCH_ARM32` | 目标为 ARM32：`_M_ARM` 或 `__arm__` |
+| `HEXMATCH_MSVC` | MSVC 编译器（`_MSC_VER` 且非 `__clang__`）时为 `1` |
+| `HEXMATCH_ENABLE_ALL_SIMD` | 默认为 `0`；在包含头文件前定义为 `1`，可在 x86/x64 上无视编译器 ISA 选项编译 SSE4.1 / AVX2 / AVX-512 路径 |
+| `HEXMATCH_HAS_SSE2` | x86/x64 且为 MSVC、定义了 `__SSE2__` 或 64 位 x86 时为 `1` |
+| `HEXMATCH_HAS_SSE41` | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__SSE4_1__` 时为 `1` |
+| `HEXMATCH_HAS_AVX2` | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__AVX2__` 时为 `1` |
+| `HEXMATCH_HAS_AVX512` | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或同时定义 `__AVX512F__` 与 `__AVX512BW__` 时为 `1`（实现依赖 AVX-512BW） |
+| `HEXMATCH_HAS_NEON` | 目标为 ARM64，或定义了 `__ARM_NEON` / `__ARM_NEON__` 时为 `1` |
 
 使用说明：
 
@@ -130,26 +132,26 @@ search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", [](const std::uint8_t* pos, std::
 
 ### 1. 搜索与解析接口
 
-| 接口 | 签名要点 | 返回值 | 说明 |
-| --- | --- | --- | --- |
-| STL 指针/整数区间 | `search_pattern(first, last, pattern, [index=1], [mode=auto_select], [filter])` | `T`（保留类型与 `const`） | 未命中返回 `last`；也可将 `filter` 放第 4 参（此时 `index` 默认 `0`） |
-| STL 连续容器 | `search_pattern(range, pattern, [index=1], [mode=auto_select], [filter])` | `std::uint8_t*` | 支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
-| 一步解析结果 | `search_pattern(first, last \| range, pattern, spec, [index=1], [mode=auto_select])` | 由 `spec` 决定 | 未命中返回默认值（`nullptr` / `0` / 空 `span` / 空 `string_view`） |
-| 独立结果解析 | `resolve_result(pos, spec)` | 由 `spec` 决定 | 将命中地址按 `as_*` 规范转换为目标地址、值、偏移、字节段或字符串 |
-| 旧版兼容接口 | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])` | `bool` | 兼容 8/9/10 参数：`false` = 命中，`true` = 未命中或参数无效 |
-| 模式预解析 | `parser_pattern(sv, out_vec)` | `bool` | 解析一次后可复用 `vector<uint16_t>` 或 `span<const uint16_t>`；`false` = 成功 |
+| 接口 | 返回 | 说明 |
+| --- | --- | --- |
+| STL 指针 / 整数区间 | `T` | `search_pattern(first, last, pattern, [index], [mode], [filter])`<br>保留指针类型与 `const`；未命中返回 `last`；`filter` 作第 4 参时 `index=0` |
+| STL 连续容器 | `std::uint8_t*` | `search_pattern(range, pattern, [index], [mode], [filter])`<br>支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
+| 一步解析结果 | 由 `spec` 决定 | `search_pattern(first, last \| range, pattern, spec, [index], [mode])`<br>未命中返回 `nullptr` / `0` / 空 `span` / 空 `string_view` |
+| 独立结果解析 | 由 `spec` 决定 | `resolve_result(pos, spec)`；按 `as_*` 规范转换地址、值、偏移、字节段或字符串 |
+| 旧版兼容接口 | `bool` | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])`<br>8/9/10 参数兼容；`false` = 命中，`true` = 未命中或参数无效 |
+| 模式预解析 | `bool` | `parser_pattern(sv, out_vec)`；解析一次后可复用 `vector<uint16_t>` / `span<const uint16_t>`；`false` = 成功 |
 
 ### 2. 结果规范（`as_*`）
 
-| 规范 | 默认参数 | 返回类型 | 说明 |
-| --- | --- | --- | --- |
-| `as_address` | `{ offset = 0 }` | `T`（默认 `std::uint8_t*`） | 返回 `pos + offset`，支持正负偏移 |
-| `as_relative<Disp = int32_t>` | `{ offset = 0, disp_offset = 1, instr_size = 5 }` | `T`（默认 `std::uint8_t*`） | 解析相对跳转/调用目标：`base + instr_size + *(Disp*)(base + disp_offset)` |
-| `as_value<Value>` | `{ offset = 0 }` | `Value` | 以 `memcpy` 读取 `pos + offset` 处的 trivially copyable 值 |
-| `as_offset` | `{ base = nullptr, offset = 0 }` | `std::ptrdiff_t` | 计算相对 `base` 的偏移（如 RVA） |
-| `as_bytes` | `{ offset = 0, length = 0 }` | `std::span<const std::uint8_t>` | 返回固定长度只读字节视图 |
-| `as_string` | `{ offset = 0, max_len = 0 }` | `std::string_view` | 读取 `\0` 结尾字符串；`max_len > 0` 时最多扫描 `max_len` 字节 |
-| `as_relative_value<Value, Disp = int32_t>` | `{ offset = 0, disp_offset = 1, instr_size = 5 }` | `Value` | 先按 `as_relative` 算目标地址，再读取目标处的 `Value`（如 x64 RIP 相对访存） |
+| 规范 | 返回类型 | 说明 |
+| --- | --- | --- |
+| `as_address` | `T`（默认 `std::uint8_t*`） | `{ offset = 0 }`；返回 `pos + offset`，支持正负偏移 |
+| `as_relative<Disp = int32_t>` | `T`（默认 `std::uint8_t*`） | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；计算 `base + instr_size + *(Disp*)(base + disp_offset)` |
+| `as_value<Value>` | `Value` | `{ offset = 0 }`；以 `memcpy` 读取 `pos + offset` 处的 trivially copyable 值 |
+| `as_offset` | `std::ptrdiff_t` | `{ base = nullptr, offset = 0 }`；计算相对 `base` 的偏移（如 RVA） |
+| `as_bytes` | `std::span<const std::uint8_t>` | `{ offset = 0, length = 0 }`；返回固定长度只读字节视图 |
+| `as_string` | `std::string_view` | `{ offset = 0, max_len = 0 }`；读取 `\0` 结尾字符串，`max_len > 0` 时限制最大扫描长度 |
+| `as_relative_value<Value, Disp = int32_t>` | `Value` | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；先按 `as_relative` 算目标地址，再读取目标处的 `Value` |
 
 ### 3. 默认参数与 `match_mode`
 

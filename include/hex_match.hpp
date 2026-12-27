@@ -2153,9 +2153,74 @@ namespace details
                 return nullptr;
             }
 
-            // Scans one full `stride` block in 64B sub-windows, builds a 64-bit anchor
-            // candidate bitmap per sub-window, and delegates verification to match_mask64().
-            // Caller must guarantee `stride` readable bytes at both `cursor_head` and `cursor_tail`.
+            // Shared 64B sub-window scanner for both full stride blocks
+            // (`valid_len == stride`, no padding) and the final tail block
+            // (`valid_len < stride`, zero-padded buffers supplied by match_tail).
+            //
+            // p0/p1 are readable for at least valid_len bytes; pos is the block
+            // base, `end` is the last valid match start (inclusive), and `remain`
+            // is the number of bytes from pos to the end of the scan range.
+            //
+            // Candidate bitmap values can be all ones (0xFFFFFFFFFFFFFFFF) when
+            // every lane hits, or any partial shape such as low-bit prefixes like
+            // 0x1FFFFFFFFFFFFFFF / 0x7FFFFFFFFFFFFFFF (illustrative shapes only,
+            // not fixed results). For tail blocks, bits >= sub_rem correspond to
+            // zero padding and are cleared so anchors matching padding bytes
+            // (especially 0x00) never generate false candidates. A dense bitmap
+            // only means anchor candidates exist; match_mask64() still verifies
+            // the full pattern, applies filter/index semantics, checks
+
+            // `cursor <= end`, and scanning continues across sub-windows.
+            template <typename F>
+            static HEXMATCH_FORCEINLINE std::uint8_t* match_basic(std::uint8_t* pos,
+                                                                  std::uint8_t* last,
+                                                                  std::size_t remain,
+                                                                  const std::uint8_t* p0,
+                                                                  const std::uint8_t* p1,
+                                                                  std::size_t stride,
+                                                                  type_t anchor_v_prev,
+                                                                  type_t anchor_v_next,
+                                                                  const typename matcher_t::context& ctx,
+                                                                  std::size_t& matches,
+                                                                  std::size_t index,
+                                                                  F&& filter
+            )
+            {
+                for (std::size_t off = 0; off < stride; off += 64)
+                {
+                    std::uint8_t* sub = pos + off;
+
+                    // Stop once the sub-window starts past the last valid match start.
+                    if (sub > last) [[unlikely]] {
+                        break;
+                    }
+
+                    // Build the dual-anchor candidate bitmap for the 64B
+                    // sub-window at `sub = pos + off`. Bit k is set iff
+                    // p0[off + k] == anchor_prev && p1[off + k] == anchor_next.
+                    std::uint64_t m = scan_traits<T>::cmpeq_mask64(p0 + off,
+                                                                   p1 + off,
+                                                                   anchor_v_prev,
+                                                                   anchor_v_next);
+
+                    // Mask out zero-padded lanes beyond the valid tail length.
+                    const std::size_t sub_rem = stride - off;
+                    if (sub_rem < 64) {
+                        m &= (std::uint64_t{ 1 } << sub_rem) - 1;
+                    }
+
+                    if (std::uint8_t* hit = match_mask64(m, sub, last, remain - off,
+                                                         ctx, matches, index, std::forward<F>(filter))) {
+                        return hit;
+                    }
+                }
+
+                return nullptr;
+            }
+
+            // Scans one full `stride` block in 64B sub-windows.
+            // Caller must guarantee `stride` readable bytes at both cursor_head
+            // and cursor_tail; no padding or tail mask is required here.
             template <typename F>
             static HEXMATCH_NOINLINE std::uint8_t* match(std::uint8_t* pos,                     // Start address of the current stride block
                                                          std::uint8_t* end,                     // Last valid match start (inclusive), i.e. range_end - pattern_size
@@ -2170,33 +2235,16 @@ namespace details
                                                          F&& filter
             )
             {
-                // Walk each 64B sub-window in ascending address order.
-                for (std::size_t off = 0; off < scan_traits<T>::stride; off += 64)
-                {
-                    std::uint8_t* sub = pos + off;
-
-                    // Stop once the sub-window starts past the last valid match position.
-                    if (sub > end) [[unlikely]] {
-                        break;
-                    }
-
-                    // Build exact 64-bit dual-anchor hit bitmap for this sub-window.
-                    std::uint64_t m = scan_traits<T>::cmpeq_mask64(cursor_head + off,
-                                                                   cursor_tail + off,
-                                                                   anchor_v_prev,
-                                                                   anchor_v_next);
-                    if (std::uint8_t* hit = match_mask64(m, sub, end, remain - off,
-                                                         ctx, matches, index, std::forward<F>(filter))) {
-                        return hit;
-                    }
-                }
-
-                return nullptr;
+                return match_basic(pos, end, remain, cursor_head, cursor_tail,
+                                   scan_traits<T>::stride,
+                                   anchor_v_prev, anchor_v_next,
+                                   ctx, matches, index, std::forward<F>(filter));
             }
 
             // SIMD tail path: copies the remaining (< stride) bytes into zero-padded
-            // stack buffers and reuses cmpeq_mask / cmpeq_mask64 / match_mask64.
-            // Zero-padded positions past `rem` are masked out so 0x00 anchors never produce false matches.
+            // stack buffers and reuses cmpeq_mask / scan_window / match_mask64.
+            // Zero-padded positions past `rem` are masked out by scan_window so
+            // 0x00 anchors never produce false matches.
             template <typename F>
             static HEXMATCH_NOINLINE std::uint8_t* match_tail(std::uint8_t* pos,                     // cursor_head - anchor_prev_off
                                                               std::uint8_t* last,                    // end - keyword.size()
@@ -2226,26 +2274,9 @@ namespace details
                 if (!scan_traits<T>::cmpeq_mask(b0, b1, anchor_v_prev, anchor_v_next))
                     return nullptr;
 
-                for (std::size_t off = 0; off < rem; off += 64)
-                {
-                    std::uint8_t* sub = pos + off;
-                    if (sub > last) [[unlikely]] {
-                        break;
-                    }
-
-                    std::uint64_t m = scan_traits<T>::cmpeq_mask64(b0 + off, b1 + off, anchor_v_prev, anchor_v_next);
-                    std::size_t sub_rem = rem - off;
-                    if (sub_rem < 64) {
-                        m &= (std::uint64_t{ 1 } << sub_rem) - 1;
-                    }
-
-                    if (std::uint8_t* hit = match_mask64(m, sub, last, remain - off,
-                                                         ctx, matches, index, std::forward<F>(filter))) {
-                        return hit;
-                    }
-                }
-
-                return nullptr;
+                return match_basic(pos, last, remain, b0, b1, rem,
+                                   anchor_v_prev, anchor_v_next,
+                                   ctx, matches, index, std::forward<F>(filter));
             }
         };
 

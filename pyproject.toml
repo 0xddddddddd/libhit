@@ -4,7 +4,7 @@ build-backend = "scikit_build_core.build"
 
 [project]
 name = "libhit"
-version = "1.0.1"
+version = "1.0.5"
 description = "Fast C++20 SIMD hex pattern matching library"
 readme = "python_hit/README.md"
 license = { file = "LICENSE.txt" }
@@ -37,16 +37,68 @@ cmake.args = [
 wheel.py-api = "cp311"
 install.components = ["Unspecified"]
 sdist.exclude = [
-    "third-party/**",
+    # Build directories / Python build and packaging outputs
+    "build/**",
+    "_skbuild/**",
+    "dist/**",
+    "wheelhouse/**",
+    "bin/**",
+    "out/**",
+    "cmake-build-*/**",
+    "CMakeFiles/**",
+    "CMakeCache.txt",
+    "cmake_install.cmake",
+    "build.ninja",
+    ".ninja_*",
+    "compile_commands.json",
+    "CMakeUserPresets.json",
+    "*.egg-info/**",
+    "*.whl",
+    "*.tar.gz",
+    "*.zip",
+
+    # Compiled objects / libraries / executables
+    "*.o",
+    "*.obj",
+    "*.iobj",
+    "*.a",
+    "*.lib",
+    "*.so",
+    "*.dylib",
+    "*.dll",
+    "*.pyd",
+    "*.exe",
+    "*.exp",
+    "*.pdb",
+    "*.ilk",
+    "*.idb",
+    "*.log",
+    "*.tmp",
+
+    # Python caches
+    "__pycache__/**",
+    "*.pyc",
+    "*.pyo",
+    ".pytest_cache/**",
+    ".mypy_cache/**",
+    ".ruff_cache/**",
+
+    # IDE / local configuration
+    ".vs/**",
+    ".vscode/**",
+    ".idea/**",
+    ".claude/**",
     "vsprojects/**",
     "projects/**",
-    "src/**",
-    "test/**",
     "Debug/**",
     "Release/**",
     "x64/**",
-    "*.obj",
     "*.slnx",
-    ".claude/**",
     "CMakePresets.json",
+
+    # Vendored / excluded source trees (not needed in sdist)
+    "third-party/**",
+    "e_libhit/linker/**",
+    "src/**",
+    "test/**",
 ]

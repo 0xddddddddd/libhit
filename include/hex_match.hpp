@@ -38,14 +38,13 @@
 *      1. Valid scan range:
 *         [start, end) MUST be a valid, readable half-open memory range with
 *         start < end and keyword_length <= (end - start).
-*      2. Scan tail safety & minimum range (NO padding past `end` required):
-*         - Caller precondition: `(end - start) >= scan_traits<T>::stride`
-*           (64B for scalar / sse2 / sse41 / neon, 128B for avx2, 256B for avx512).
-*           Because the main loop computes `cursor_last = end - stride`, ranges
-*           shorter than `stride` would underflow `cursor_last` before `start`.
+*      2. Scan tail safety (NO padding past `end` required):
 *         - Outer anchor pre-filter loop (details::scanner<T>::search_pattern):
-*           Stops at `cursor_tail <= end - stride`, so every SIMD load in the
-*           main loop stays strictly inside [start, end).
+*           Runs full `stride` windows only when `(end - start) >= stride`
+*           (64B for scalar / sse2 / sse41 / neon, 128B for avx2, 256B for avx512),
+*           stopping at `cursor_tail <= end - stride`, so every SIMD load in the
+*           main loop stays strictly inside [start, end). Shorter ranges skip the
+*           main loop and are scanned entirely by match_tail().
 *         - Final partial tail block (details::anchor<T>::impl::match_tail):
 *           When `base = cursor_head - anchor_prev_off <= last`, copies only the
 *           remaining `rem = min(end - cursor_tail, stride)` bytes into zero-padded
@@ -166,7 +165,7 @@
 *                      bool(std::ptrdiff_t pos, std::size_t nth), or
 *                      bool(std::ptrdiff_t pos); or details::filter_default{} / nullptr.
 *
-* Examples (assume `(end - start) >= 64B / 128B (AVX2) / 256B (AVX-512)`; no padding past `end` required):
+* Examples (any range length is supported; no padding past `end` required):
 *
 *      // 1. Classic bool API with runtime best SIMD (auto_select):
 *      void* addr = nullptr;
@@ -295,7 +294,11 @@
 #if HEXMATCH_ARCH_X86
 #   include <immintrin.h>
 #elif HEXMATCH_HAS_NEON
-#   include <arm_neon.h>
+#   if HEXMATCH_ARCH_ARM64 && defined(_MSC_VER) && !defined(__clang__)
+#       include <arm64_neon.h>
+#   else
+#       include <arm_neon.h>
+#   endif
 #endif
 
 #if defined(_MSC_VER)
@@ -2264,10 +2267,6 @@ namespace details
                 return true;
             }
 
-            if (static_cast<std::size_t>(end - start) < stride) {
-                return true;
-            }
-
             std::size_t anchor_prev_off = 0;
             std::size_t anchor_next_off = 0;
 
@@ -2312,11 +2311,16 @@ namespace details
             std::uint8_t* cursor_tail = start + anchor_next_off;
 
             // Upper bound (inclusive) for `cursor_tail` so every main-loop iteration satisfies
-            // `cursor_tail + stride <= end` (guaranteed safe because `end - start >= stride`).
+            // `cursor_tail + stride <= end`.
             // Any remaining bytes after the loop are handled by anchor<T>::impl::match_tail().
             std::uint8_t* cursor_last = end - stride;
 
-            // Main scan loop (full `stride` windows only):
+            // Main scan loop (full `stride` windows only). Ranges shorter than
+            // `stride` skip the loop and are handled entirely by match_tail().
+            if (static_cast<std::size_t>(end - start) < stride) {
+                goto tail;
+            }
+
             // - Prefetches ahead along the scan range to hide memory latency.
             // - Fast dual-anchor pre-filter: skips the entire `stride` block if no byte
             //   position matches both anchor bytes simultaneously.
@@ -2352,7 +2356,7 @@ namespace details
             if (pos) {
                 return search_result(pos, offset, address, size, type);
             }
-
+tail:
             // Final partial tail block (fewer than `stride` bytes left after `cursor_tail`):
             // - Recovers the first unscanned pattern start address from `cursor_head`.
             // - If no match was found yet and at least one valid start remains (`base <= last`),

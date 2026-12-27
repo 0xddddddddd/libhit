@@ -8,34 +8,61 @@ on:
 
 jobs:
   build_wheels:
-    name: Build wheels (${{ matrix.os }})
+    name: Build wheels (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Windows x86_64 (AMD64) + x86 (32-bit)
           - os: windows-latest
             archs: AMD64 x86
+            artifact: windows-amd64-x86
+          # Windows ARM64 (native runner, ARMv8 64-bit)
+          - os: windows-11-arm
+            archs: ARM64
+            artifact: windows-arm64
+          # Linux x86_64
+          # ubuntu-latest is only the Docker build host; cibuildwheel builds
+          # portable manylinux (glibc) + musllinux (musl) wheels for every
+          # Linux architecture, covering Ubuntu/Debian/Fedora/RHEL/CentOS/
+          # Rocky/Alma/SUSE/openSUSE/Arch and Alpine/Void(musl), etc.
           - os: ubuntu-latest
             archs: x86_64
+            artifact: linux-x86_64
+          # Linux ARM64 (aarch64) via QEMU emulation (manylinux + musllinux)
+          - os: ubuntu-latest
+            archs: aarch64
+            artifact: linux-aarch64
+          # Linux ARM32 (armv7l) via QEMU emulation (manylinux + musllinux)
+          - os: ubuntu-latest
+            archs: armv7l
+            artifact: linux-armv7l
 
     steps:
       - uses: actions/checkout@v7.0.1
+
+      - name: Set up QEMU for ARM emulation
+        if: runner.os == 'Linux' && matrix.archs != 'x86_64'
+        uses: docker/setup-qemu-action@v4.4.0
+        with:
+          platforms: all
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v4.4.0
         env:
           # abi3 wheel built on cp311 works across Python 3.11+
           CIBW_BUILD: "cp311-*"
-          CIBW_ARCHS_WINDOWS: ${{ matrix.archs }}
-          CIBW_ARCHS_LINUX: ${{ matrix.archs }}
+          # Generic arch selector: cibuildwheel interprets names per platform
+          # (WIN: AMD64/x86/ARM64, LINUX: x86_64/aarch64/armv7l)
+          CIBW_ARCHS: ${{ matrix.archs }}
           # Always pull latest manylinux_2_28 image (latest gcc-toolset with broad glibc 2.28 compatibility)
           CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:latest
           CIBW_TEST_COMMAND: python -c "import libhit; assert libhit.find(b'\x90'*16 + b'\x48\x8b\x05' + b'\x90'*16, '48 8b 05') == 16"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.artifact }}
           path: wheelhouse/*.whl
 
   build_sdist:

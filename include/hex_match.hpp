@@ -741,7 +741,7 @@ static bool parser_pattern(const std::string_view& data,
 }
 
 static inline bool parser_pattern(std::span<const std::uint8_t> data,
-                           std::vector<std::uint16_t>& buffer)
+                                  std::vector<std::uint16_t>& buffer)
 {
     if (data.empty()) {
         return true;
@@ -961,35 +961,46 @@ namespace details
         std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, std::ptrdiff_t, std::size_t> ||
         std::is_invocable_r_v<bool, std::remove_cvref_t<F>&, std::ptrdiff_t>;
 
+    template <typename>
+    inline constexpr bool is_std_function_v = false;
+    template <typename Sig>
+    inline constexpr bool is_std_function_v<std::function<Sig>> = true;
+
+    template <typename F>
+    static constexpr bool is_empty_filter(const F& filter) noexcept
+    {
+        if constexpr (is_no_filter_v<std::remove_cvref_t<F>>) {
+            return true;
+        } else if constexpr (std::is_pointer_v<std::remove_cvref_t<F>> ||
+                             std::is_member_pointer_v<std::remove_cvref_t<F>> ||
+                             is_std_function_v<std::remove_cvref_t<F>>) {
+            return !filter;
+        } else {
+            return false;
+        }
+    }
+
     template <typename F>
     static constexpr bool notify(F&& filter, const std::uint8_t* pos, std::size_t nth) noexcept
     {
-        if constexpr (is_no_filter_v<F>) {
+        if (is_empty_filter(filter)) {
             return false;
-        } else if constexpr (std::is_invocable_r_v<bool, F&, const std::uint8_t*, std::size_t>) {
+        }
+
+        if constexpr (std::is_invocable_r_v<bool, F&, const std::uint8_t*, std::size_t>) {
             return static_cast<bool>(std::invoke(filter, pos, nth));
         } else if constexpr (std::is_invocable_r_v<bool, F&, const std::uint8_t*>) {
             return static_cast<bool>(std::invoke(filter, pos));
         } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t, std::size_t>) {
-            if constexpr (std::is_pointer_v<std::remove_cvref_t<F>>) {
-                if (filter == nullptr) {
-                    return false;
-                }
-            }
             return static_cast<bool>(std::invoke(
                 filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos)), nth));
         } else if constexpr (std::is_invocable_r_v<bool, F&, std::ptrdiff_t>) {
-            if constexpr (std::is_pointer_v<std::remove_cvref_t<F>>) {
-                if (filter == nullptr) {
-                    return false;
-                }
-            }
             return static_cast<bool>(std::invoke(
                 filter, static_cast<std::ptrdiff_t>(reinterpret_cast<std::intptr_t>(pos))));
         } else {
             static_assert(is_no_filter_v<F>,
                           "filter must be callable as bool(const std::uint8_t*, std::size_t), "
-                          "bool(const std::uint8_t*), or bool(std::ptrdiff_t, std::size_t)");
+                          "bool(const std::uint8_t*), bool(std::ptrdiff_t, std::size_t), or bool(std::ptrdiff_t)");
             return false;
         }
     }

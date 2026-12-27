@@ -52,7 +52,7 @@
 
 - `C++ Header API`：`search_pattern` / `parser_pattern` / `resolve_result` / `as_*`
 - `C++ x86 SIMD`：`sse2` / `sse41` / `avx2` / `avx512`；`C++ NEON`：`neon`
-- `Python API`：`compile` / `find` / `find_all` / `resolve_*`
+- `Python API`：`parser_pattern` / `search_pattern` / `search_pattern_range` / `resolve_*`
 - `易语言 API`：`ParserPattern` / `SearchPattern*` / `Resolve*`
 - `*` armv7l NEON 需启用 NEON 编译宏。
 - “✅”表示有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持，运行时请优先使用 `match_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
@@ -467,7 +467,7 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 
 - **PyPI**：https://pypi.org/project/libhit/
 - **支持平台**：Windows（`x86` / `x64` / `ARM64`）、Linux（`x86_64` / `aarch64` / `armv7l`），Python 3.11+（`cp311-abi3`）；其他平台后续逐渐支持。
-- **实现方式**：纯官方 Python C API（零第三方绑定依赖），支持零拷贝 `bytes` / `bytearray` / `memoryview` / `mmap`、SIMD 尾区自动回退 `scalar`、无回调扫描自动释放 GIL、Windows MSVC SEH 异常兜底与全量越界检查 `resolve_*`。
+- **核心特性**：纯官方 Python C API（零第三方绑定依赖）、零拷贝 `bytes` / `bytearray` / `memoryview` / `mmap`、SIMD 尾区安全扫描、运行时 ISA 自动选择与 CPU 支持校验、扫描释放 GIL / 回调重获 GIL、裸地址区间扫描 `search_pattern_range`、直连 C++ `resolve_result()`、附带 `libhit.pyi` 类型提示与 `unittest` 测试脚本。
 
 ### 安装
 
@@ -480,13 +480,12 @@ pip install libhit
 ```python
 import libhit
 
-data = b"\x90" * 32 + b"\xE8\xFB\x00\x00\x00\x48\x85\xC0" + b"\x90" * 256
+data = b"\x90" * 32 + b"\xE8\x0B\x00\x00\x00\x48\x85\xC0" + b"\x90" * 256
 
-pat = libhit.compile("E8 ?? ?? ?? ?? 48 85 C0")
-pos = libhit.find(data, pat)                   # int | None
-all_hits = libhit.find_all(data, pat)          # list[int]
-target = libhit.resolve_relative(data, pos)    # 相对跳转/调用目标
-opcode = libhit.resolve_value(data, pos, "u8") # 按类型读取数值
+pos = libhit.search_pattern(data, "E8 ?? ?? ?? ?? 48 85 C0") # int | None
+words = libhit.parser_pattern("48 8B ?? 5? ?9 F")           # list[int]
+target = libhit.resolve_relative(data, pos)                  # 相对跳转/调用目标
+opcode = libhit.resolve_value(data, pos, "u8")               # 按类型读取数值
 ```
 
 完整 Python API 说明见 [python_hit/README.md](python_hit/README.md)。
@@ -556,7 +555,9 @@ e_libhit/
 include/hex_match.hpp                 核心 header-only 实现
 python_hit/                           Python C API 扩展模块
   CMakeLists.txt                      Python 扩展 CMake 构建脚本（USE_SABI 3.11）
-  libhit_module.cc                    模块实现（零拷贝、尾区安全、Windows SEH 兜底）
+  libhit_module.cc                    模块实现（零拷贝、GIL 控制、回调、裸地址扫描与 resolve_*）
+  libhit.pyi                          Python 类型提示存根
+  test_libhit.py                      Python 单元测试（unittest，CI 集成）
   README.md                           PyPI 展示用 Python 文档
 src/
   e/                                  易语言使用示例

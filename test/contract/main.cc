@@ -371,6 +371,22 @@ int main()
 
         check("nullptr filter with index=2",
               search_pattern(begin, end, pat_call, 2, match_mode::auto_select, nullptr) == begin + TestFixture::kCallOff2);
+
+        bool (*null_fn1)(const std::uint8_t*) = nullptr;
+        bool (*null_fn2)(const std::uint8_t*, std::size_t) = nullptr;
+        bool (*null_off1)(std::ptrdiff_t) = nullptr;
+        bool (*null_off2)(std::ptrdiff_t, std::size_t) = nullptr;
+        std::function<bool(const std::uint8_t*, std::size_t)> empty_stdfn;
+        check("null function pointer (ptr, 1-arg) with index=2",
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_fn1) == begin + TestFixture::kCallOff2);
+        check("null function pointer (ptr, 2-arg) with index=2",
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_fn2) == begin + TestFixture::kCallOff2);
+        check("null function pointer (off, 1-arg) with index=2",
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_off1) == begin + TestFixture::kCallOff2);
+        check("null function pointer (off, 2-arg) with index=2",
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_off2) == begin + TestFixture::kCallOff2);
+        check("empty std::function with index=2",
+              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, empty_stdfn) == begin + TestFixture::kCallOff2);
     }
 
     // -------------------------------------------------------------------------

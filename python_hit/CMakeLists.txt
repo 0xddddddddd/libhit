@@ -12,3 +12,4 @@ set_target_properties(libhit_python PROPERTIES
 )
 
 install(TARGETS libhit_python LIBRARY DESTINATION .)
+install(FILES libhit.pyi DESTINATION .)

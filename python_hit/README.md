@@ -3,7 +3,7 @@
 Fast C++20 SIMD hex pattern matching library for Python (powered by the official Python C API, `cp311-abi3`).
 
 - **GitHub**: https://github.com/0xddddddddd/libhit
-- **Supported platforms**: Windows (`x86` / `x64`), Linux (`x86_64`) — Python 3.11+ (`abi3`). Other platforms coming later.
+- **Supported platforms**: Windows (`x86` / `x64` / `ARM64`), Linux (`x86_64` / `aarch64` / `armv7l`) — Python 3.11+ (`abi3`). Other platforms coming later.
 
 ## Install
 
@@ -50,13 +50,13 @@ raw    = libhit.resolve_bytes(data, pos, 5)
 | `5?` | `0xF0` | High nibble fixed | `0x50`–`0x5F` |
 | `?9` | `0x0F` | Low nibble fixed | `0x09`, `0x19`, ..., `0xF9` |
 
-Every pattern must contain at least one exact byte (e.g. `48`, not `??`).
+Every pattern must contain at least two exact-byte anchors (`mask == 0xFF`, e.g. `48 8B`, not `??` or `4?`).
 
 ## API Overview
 
 | Symbol | Description |
 | --- | --- |
-| `auto`, `scalar`, `sse2`, `sse41`, `avx2`, `avx512` | Mode constants (available per build/ISA) |
+| `auto`, `scalar`, `sse2`, `sse41`, `avx2`, `avx512`, `neon` | Mode constants (available per build/ISA) |
 | `best_mode() -> int` | Best supported SIMD mode for the current CPU |
 | `cpu_ok(mode) -> bool` | Whether the current CPU supports `mode` |
 | `compile(pattern) -> pattern` | Pre-parse a hex signature string (supports `len(pat)`) |
@@ -74,4 +74,4 @@ Every pattern must contain at least one exact byte (e.g. `48`, not `??`).
 - Zero-copy reads via buffer protocol; **the caller must ensure the scan region is valid, readable, and not freed/resized during the call.**
 - SIMD only scans the safe prefix; `scalar` handles the tail window (no trailing padding required).
 - On Windows MSVC builds, SEH faults during scan raise `RuntimeError`.
-- Unsupported ISA raises `RuntimeError`; out-of-bounds `resolve_*` raises `IndexError`; invalid or anchorless patterns raise `ValueError`.
+- Unsupported ISA raises `RuntimeError`; out-of-bounds `resolve_*` raises `IndexError`; invalid patterns or patterns with fewer than two exact anchors raise `ValueError`.

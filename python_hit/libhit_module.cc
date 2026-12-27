@@ -190,7 +190,8 @@ namespace
 
     static bool has_anchor(const std::vector<std::uint16_t>& words) noexcept
     {
-        return std::any_of(words.begin(), words.end(), details::is_anchor);
+        // The scanner requires at least two exact-byte anchors (mask == 0xFF).
+        return std::count_if(words.begin(), words.end(), details::is_anchor) >= 2;
     }
 
     // Python buffers have no tail padding: SIMD scans the safe prefix,
@@ -275,7 +276,7 @@ namespace
             return nullptr;
         }
         if (!has_anchor(words)) {
-            PyErr_SetString(PyExc_ValueError, "pattern must contain at least one exact byte, e.g. 48 instead of ??");
+            PyErr_SetString(PyExc_ValueError, "pattern must contain at least two exact-byte anchors, e.g. 48 8B instead of ?? or 4?");
             return nullptr;
         }
 
@@ -781,7 +782,7 @@ namespace
         "  - on windows msvc, seh faults during scan raise RuntimeError.\n"
         "  - unsupported isa raises RuntimeError instead of illegal instruction.\n"
         "  - resolve_* checks bounds against len(data) and raises IndexError.\n"
-        "  - invalid or anchorless patterns raise ValueError.",
+        "  - invalid patterns or patterns with fewer than two exact anchors raise ValueError.",
         -1,
         libhit_methods
     };

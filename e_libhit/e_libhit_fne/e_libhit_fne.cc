@@ -19,7 +19,7 @@ static ARG_INFO s_arg_parser_pattern[] = {
 
 static ARG_INFO s_arg_search_pattern[] = {
     { E_TEXT("数据"), E_TEXT("要搜索的字节集数据。只读访问，尾部区域会自动安全处理，不会越界读。"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
-    { E_TEXT("特征码"), E_TEXT("可直接传十六进制特征码文本（如 \"48 8B ?? 5? ?9\"，至少包含一个完整字节），也可传 ParserPattern 解析出来的字节集。"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
+    { E_TEXT("特征码"), E_TEXT("可直接传十六进制特征码文本（如 \"48 8B ?? 5? ?9\"，至少包含两个精确字节锚点 mask == 0xFF），也可传 ParserPattern 解析出来的字节集。"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
     { E_TEXT("序号"), E_TEXT("要取第几次命中的结果（从 1 开始）；填 0 时改由回调子程序决定何时停止。默认 1。"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
     { E_TEXT("偏移"), E_TEXT("相对命中位置的字节偏移，最终在“命中位置 + 偏移”处取值。默认 0。"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
     { E_TEXT("读取宽度"), E_TEXT("仅当结果类型为 #HitResultConstant 时生效，指定读取多少字节，可选 1 / 2 / 4 / 8。默认 0。"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
@@ -32,7 +32,7 @@ static ARG_INFO s_arg_search_pattern[] = {
 // 搜索特征码（自动/固定指令集版本，不含“搜索模式”参数）
 static ARG_INFO s_arg_search_pattern_fixed[] = {
     { E_TEXT("数据"), E_TEXT("要搜索的字节集数据。只读访问，尾部区域会自动安全处理，不会越界读。"), 0, 0, E_DATA_TYPE(SDT_BIN), 0, 0 },
-    { E_TEXT("特征码"), E_TEXT("可直接传十六进制特征码文本（如 \"48 8B ?? 5? ?9\"，至少包含一个完整字节），也可传 ParserPattern 解析出来的字节集。"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
+    { E_TEXT("特征码"), E_TEXT("可直接传十六进制特征码文本（如 \"48 8B ?? 5? ?9\"，至少包含两个精确字节锚点 mask == 0xFF），也可传 ParserPattern 解析出来的字节集。"), 0, 0, E_DATA_TYPE(_SDT_ALL), 0, 0 },
     { E_TEXT("序号"), E_TEXT("要取第几次命中的结果（从 1 开始）；填 0 时改由回调子程序决定何时停止。默认 1。"), 0, 0, E_DATA_TYPE(SDT_INT), 1, AS_HAS_DEFAULT_VALUE },
     { E_TEXT("偏移"), E_TEXT("相对命中位置的字节偏移，最终在“命中位置 + 偏移”处取值。默认 0。"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },
     { E_TEXT("读取宽度"), E_TEXT("仅当结果类型为 #HitResultConstant 时生效，指定读取多少字节，可选 1 / 2 / 4 / 8。默认 0。"), 0, 0, E_DATA_TYPE(SDT_INT), 0, AS_HAS_DEFAULT_VALUE },

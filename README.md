@@ -1,6 +1,8 @@
 # libhit
 
-**libhit** 是一个用于在进程内存或其他字节缓冲区中搜索十六进制字节模式的 C++20 头文件库，支持整字节和半字节通配符，并提供标量、SSE2、SSE4.1、AVX2 与 AVX-512 搜索实现。
+**libhit** 是一个 C++20 头文件十六进制/字节模式搜索库，专注于寄存器级别的极致优化。通过手写 SIMD 锚点位图、候选预过滤、零分支热路径和安全的尾部扫描，将搜索吞吐率推到物理内存带宽上限，让大规模内存扫描接近 `memcpy` 的速度。
+
+支持标量、SSE2、SSE4.1、AVX2、AVX-512 与 ARM NEON/ARM64，支持整字节/半字节通配符、第 N 次匹配、回调过滤、相对地址/常量值解析；同时提供 Python 扩展以及易语言（E 语言）静态库/FNE 支持。
 
 > 搜索函数接收调用者提供的有效内存区间；本库不负责读取其他进程的内存，也不负责分配或管理搜索缓冲区。
 >
@@ -12,8 +14,9 @@
 - 模式支持完整字节（`57`）、单字节通配符(`?`)、单字节(`A`)、整字节通配符（`??`）和半字节通配符（`5?`、`?9`）。
 - 支持查找第 N 次匹配，以及通过回调检查、收集或提前终止匹配。
 - 支持返回匹配地址、读取匹配位置偏移处的值，或解析相对立即数目标地址。
-- 提供标量、SSE2、SSE4.1、AVX2 与 AVX-512 实现；具体实现是否安全可用取决于 CPU 支持情况。调用显式 SIMD 版本前，应确保目标 CPU 支持相应指令集。
+- 提供标量、SSE2、SSE4.1、AVX2、AVX-512 与 ARM NEON/ARM64 实现；具体实现是否安全可用取决于 CPU 支持情况。调用显式 SIMD 版本前，应确保目标 CPU 支持相应指令集。
 - Header-only：核心实现位于 `include/hex_match.hpp`，无需单独编译库。
+- 同时提供 Python 扩展与易语言（E 语言）支持库（静态库 + FNE）。
 
 ## 模式格式
 
@@ -28,7 +31,7 @@
 | `5?` | `0xF0` | 高半字节为 `5`，低半字节任意 | `0x50`–`0x5F` |
 | `?9` | `0x0F` | 低半字节为 `9`，高半字节任意 | `0x09`、`0x19`、…、`0xF9` |
 
-当前实现要求模式至少包含 **2 个有效字节**作为搜索锚点（即至少两个完整的十六进制字节，如 `48 8B`）。仅有一个完整字节、空模式、格式错误的模式，或不含两个完整字节锚点的模式不会匹配。
+当前实现要求模式至少包含 **2 个精确字节锚点**（`mask == 0xFF` 的完整十六进制字节，如 `48 8B`）。`4?`、`?8`、`??` 等半字节/整字节通配符不算锚点；仅有一个精确字节、空模式、格式错误的模式，或不含两个精确字节锚点的模式不会匹配。
 
 ## 快速开始
 
@@ -39,14 +42,14 @@
 
 // 1. 区间 / 容器搜索（未命中返回 end）
 auto* hit = search_pattern(buf, buf + size, "48 8B ?? ??");
-auto* hit2 = search_pattern(vec, "E8 ?? ?? ?? ??");
+auto* hit2 = search_pattern(vec, "E8 ?? ?? ?? ?? 48 85 C0");
 
 // 2. 直接解析结果（未命中返回类型默认值：nullptr / 0 / 空视图）
-auto* target = search_pattern(buf, "E8 ?? ?? ?? ??", as_relative{});
+auto* target = search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", as_relative{});
 auto  imm64  = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offset = 2 });
 
 // 3. 回调与默认参数（index / mode）
-search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nth) {
+search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", [](const std::uint8_t* pos, std::size_t nth) {
     return nth == 2; // 返回 true 停止搜索
 }, 0, match_mode::sse2);
 ```
@@ -85,8 +88,8 @@ search_pattern(buf, "E8 ?? ?? ?? ??", [](const std::uint8_t* pos, std::size_t nt
 | 参数 / 枚举 | 默认值 / 可选值 | 说明 |
 | --- | --- | --- |
 | `index` | `1`（回调优先重载为 `0`） | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
-| `mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → scalar` |
-| `match_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` | 显式指定指令集（`avx512` 仅在 `HEXMATCH_HAS_AVX512 == 1` 时存在） |
+| `mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → neon → scalar`（仅选择当前编译与 CPU 支持的实现） |
+| `match_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` / `neon` | 显式指定指令集；`avx512` 需 `HEXMATCH_HAS_AVX512 == 1`，`neon` 需 `HEXMATCH_HAS_NEON == 1`（ARM64 默认启用） |
 
 ### 4. 最小调用伪代码
 
@@ -96,17 +99,17 @@ p = search_pattern(begin, end, "48 8B ?? ??");          // 命中返回指针，
 p = search_pattern(container, "48 8B ?? ??");           // 自动推导字节范围
 
 // 2) 指定匹配序号与指令集（默认 index = 1, mode = auto_select）
-p = search_pattern(begin, end, "E8 ?? ?? ?? ??", 2, match_mode::sse2);
+p = search_pattern(begin, end, "E8 ?? ?? ?? ?? 48 85 C0", 2, match_mode::sse2);
 
 // 3) 回调（1 参数或 2 参数，lambda / 函数指针 / std::bind / 仿函数均可）
 p = search_pattern(begin, end, pat, [](const std::uint8_t* pos) { return false; }); // 遍历全部
 p = search_pattern(begin, end, pat, [](const std::uint8_t* pos, std::size_t nth) { return nth == 2; });
 
 // 4) 直接提取结果（无需 std::optional，未命中返回 {}）
-addr   = search_pattern(buf, "E8 ?? ?? ?? ??", as_address{ -4 });
-target = search_pattern(buf, "E8 ?? ?? ?? ??", as_relative{});                     // rel32 call/jmp
+addr   = search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", as_address{ -4 });
+target = search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", as_relative{});            // rel32 call/jmp (+ trailing exact bytes)
 jcc    = search_pattern(buf, "0F 84 ?? ?? ?? ??", as_relative<>{ .disp_offset = 2, .instr_size = 6 });
-s_jmp  = search_pattern(buf, "EB ??", as_relative<std::int8_t>{ .disp_offset = 1, .instr_size = 2 });
+s_jmp  = search_pattern(buf, "EB ?? C3", as_relative<std::int8_t>{ .disp_offset = 1, .instr_size = 2 });
 val    = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offset = 2 });
 rva    = search_pattern(buf, pat, as_offset{ .base = module_base });
 slice  = search_pattern(buf, pat, as_bytes{ .offset = 0, .length = 8 });
@@ -128,7 +131,7 @@ bool failed = search_pattern(begin, end, pat, 1, 0, 0, match_address, out);
 
 ## 构建项目与示例
 
-要求 CMake 3.20 或更高版本及支持 C++20 的编译器。仓库根 CMake 项目默认在 Windows Visual Studio 生成器中选择 Win32（x86）；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。非 MSVC 编译器会自动添加 `-march=native`。
+要求 CMake 3.20 或更高版本及支持 C++20 的编译器；Linux GCC 建议使用 **GCC 12+**（GCC 11 的 libstdc++ 对 `std::views::split` 支持不完整）。仓库根 CMake 项目在 Windows Visual Studio 生成器未指定平台时：x86/x64 宿主默认选择 Win32（x86），ARM64 宿主默认选择 ARM64；如需其他架构，请在首次配置构建目录时显式指定，例如 `-A x64`。非 MSVC 编译器在 `LIBHIT_MARCH_NATIVE=ON`（默认）时会自动添加 `-march=native`。
 
 ### Windows · Visual Studio（MSVC）
 
@@ -166,11 +169,13 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-仓库包含三个示例子项目：
+仓库包含以下示例子项目：
 
-- `src/small`：使用内置字节数组进行搜索。
+- `src/small`：使用内置字节数组进行搜索（含通配符/双锚点示例）。
 - `src/small_file`：从 `test_data.bin` 读取数据并搜索。
 - `src/small_filter`：演示使用回调收集多个匹配结果。
+- `src/small_single_byte`：单字节/基础搜索示例。
+- `src/small_process`：Windows 进程内存搜索示例（仅 Windows MSVC 构建）。
 
 文件示例所需数据来自 `vsprojects/small_file/test_data.bin` 和 `vsprojects/small_filter/test_data.bin`，CMake 会在配置时复制到对应的构建目录。
 
@@ -391,7 +396,7 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 ## Python 模块
 
 - **PyPI**：https://pypi.org/project/libhit/
-- **支持平台**：Windows（`x86` / `x64`）、Linux（`x86_64`），Python 3.11+（`cp311-abi3`）；其他平台后续逐渐支持。
+- **支持平台**：Windows（`x86` / `x64` / `ARM64`）、Linux（`x86_64` / `aarch64` / `armv7l`），Python 3.11+（`cp311-abi3`）；其他平台后续逐渐支持。
 - **实现方式**：纯官方 Python C API（零第三方绑定依赖），支持零拷贝 `bytes` / `bytearray` / `memoryview` / `mmap`、SIMD 尾区自动回退 `scalar`、无回调扫描自动释放 GIL、Windows MSVC SEH 异常兜底与全量越界检查 `resolve_*`。
 
 ### 安装
@@ -426,7 +431,7 @@ opcode = libhit.resolve_value(data, pos, "u8") # 按类型读取数值
 - **完整指令集调度**：支持 `HitModeAuto`（自动检测 CPU 最优指令集）及显式指定标量、`SSE2`、`SSE4.1`、`AVX2`、`AVX-512` 搜索。
 - **特征码灵活输入**：`特征码` 参数同时支持十六进制文本（如 `"48 8B ?? 5? ?9"`）与 `ParserPattern` 预解析后的字节集，适合高频复用。
 - **回调过滤**：支持传入易语言子程序指针作为过滤回调（原型：`逻辑型 子程序(命中偏移, 第几次命中)`），返回真立即停止并返回当前命中，返回假继续搜索。
-- **零拷贝与安全机制**：参数绑定采用零拷贝零堆分配设计；SIMD 尾区自动安全回退防越界读取；全部命令启用 SEH 异常保护；调用前校验参数边界与传址变量有效性；字节集与文本输出按目标缓冲区容量截断防越界写入。
+- **零拷贝与安全机制**：参数绑定采用零拷贝零堆分配设计；SIMD 尾区自动安全回退防越界读取；全部命令启用 SEH 异常保护；调用前校验参数边界与传址变量有效性；字节集与文本输出按目标缓冲区容量截断防越界写入。特征码同样要求至少包含两个精确字节锚点（`mask == 0xFF`，如 `48 8B`）。
 - **并发说明**：支持库内部不做加锁或同步处理；多线程环境下如涉及共享缓冲区、传址变量或并发读写，请由调用方自行管理线程同步与生命周期。
 
 ### 导出命令
@@ -511,6 +516,6 @@ pyproject.toml                        Python 打包配置（scikit-build-core）
 ## 注意事项
 
 - 只搜索调用者有权访问且已映射为可读的内存区间；不要将无效指针或不连续内存区间传入搜索接口。
-- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
+- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 或 `match_mode::neon` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`、`details::cpu_ok<details::neon>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
 - `match_constant` 和 `match_imm` 会根据偏移读取或计算地址，调用方必须确保相关字节有效且在允许访问的范围内。
 - Benchmark 是性能测试程序，不是单元测试；运行前请考虑其初始化和计算时间。

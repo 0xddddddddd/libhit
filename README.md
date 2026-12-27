@@ -18,6 +18,74 @@
 - Header-only：核心实现位于 `include/hex_match.hpp`，无需单独编译库。
 - 同时提供 Python 扩展与易语言（E 语言）支持库（静态库 + FNE）。
 
+## 系统与平台支持
+
+### 系统 / 架构支持
+
+| 系统 / 架构 | C++ 头文件库 | SIMD 后端 | Python wheel (`cp311-abi3`) | 易语言支持库 | 说明 |
+| --- | :---: | --- | :---: | :---: | --- |
+| Windows x86 (Win32) | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ (`win32`) | ✅ (`v142` / `v145`) | CI 构建 |
+| Windows x64 (AMD64) | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ (`win_amd64`) | ❌（仅 x86） | CI 构建 |
+| Windows ARM64 | ✅ | scalar / NEON | ✅ (`win_arm64`) | ❌ | `windows-11-arm` CI 构建（cibuildwheel ARM64 目前偏实验性） |
+| Linux x86_64 | ✅ | scalar / SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ manylinux / musllinux | ❌ | CI 构建（QEMU 用于 ARM 交叉模拟） |
+| Linux aarch64 | ✅ | scalar / NEON | ✅ manylinux / musllinux | ❌ | CI 构建（QEMU） |
+| Linux armv7l | ✅ | scalar / NEON（编译时启用 `__ARM_NEON`） | ✅ manylinux_2_35 / musllinux_1_2 | ❌ | CI 构建（QEMU） |
+| 其他平台 | ❌（仅 scalar 回退，未在 CI 验证） | scalar | ❌ | ❌ | 后续视需求扩展 |
+
+说明：
+
+- x86 / x64 Linux 的 SIMD 后端能否编译取决于编译器 ISA 选项（`__SSE4_1__`、`__AVX2__`、`__AVX512F__` + `__AVX512BW__`）；MSVC x86/x64 会编译全部路径，但运行时仍需 CPU 支持并由 `auto_select` / `details::cpu_ok<T>()` 检查。
+- ARM64 上 NEON 为强制指令集，自动选择 `match_mode::neon`；ARM32/armv7l 需要编译器启用 NEON 宏才会编译 NEON 路径，否则使用 scalar。
+- Python wheel 为 `cp311-abi3`，支持 Python 3.11+。Linux 同时构建 manylinux（glibc）与 musllinux（musl），覆盖常见主流发行版。
+
+### API 支持矩阵
+
+| API / 功能 | Windows x86 | Windows x64 | Windows ARM64 | Linux x86_64 | Linux aarch64 | Linux armv7l |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| C++ Header `search_pattern` / `parser_pattern` / `resolve_result` / `as_*` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++ 标量 `match_mode::scalar` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++ SSE2 / SSE4.1 / AVX2 / AVX-512 | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| C++ NEON (`match_mode::neon`) | ❌ | ❌ | ✅ | ❌ | ✅ | ✅（启用 NEON 编译） |
+| Python `compile` / `find` / `find_all` / `resolve_*` | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 易语言 `ParserPattern` / `SearchPattern*` / `Resolve*` | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| 示例与测试工程 | ✅ | ✅ | ✅（头文件测试 / ARM64 交叉编译） | ✅ | ✅ | ✅ |
+
+说明：
+
+- “✅”表示对应平台有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持该指令集，运行时请优先使用 `match_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
+- 易语言支持库当前仅面向 Windows x86（Win32）静态库/FNE，且不包含 ARM 版本。
+
+### 平台与指令集宏
+
+头文件在包含时根据编译器和目标架构自动设置以下宏；所有 `HEXMATCH_ARCH_*` 宏互斥，只有一个为 `1`。
+
+| 宏 | 类型 | 含义 / 触发条件 |
+| --- | --- | --- |
+| `HEXMATCH_ARCH_X86` | 架构 | 目标为 x86/x64：`_M_X64`、`_M_IX86`、`__x86_64__` 或 `__i386__` |
+| `HEXMATCH_ARCH_ARM64` | 架构 | 目标为 ARM64：`_M_ARM64` 或 `__aarch64__` |
+| `HEXMATCH_ARCH_ARM32` | 架构 | 目标为 ARM32：`_M_ARM` 或 `__arm__` |
+| `HEXMATCH_MSVC` | 编译器 | MSVC 编译器（`_MSC_VER` 且非 `__clang__`）时为 `1` |
+| `HEXMATCH_ENABLE_ALL_SIMD` | 开关 | 默认为 `0`；在包含头文件前定义为 `1`，可在 x86/x64 上无视编译器 ISA 选项编译 SSE4.1 / AVX2 / AVX-512 路径 |
+| `HEXMATCH_HAS_SSE2` | 指令集 | x86/x64 且为 MSVC、定义了 `__SSE2__` 或 64 位 x86 时为 `1` |
+| `HEXMATCH_HAS_SSE41` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__SSE4_1__` 时为 `1` |
+| `HEXMATCH_HAS_AVX2` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或 `__AVX2__` 时为 `1` |
+| `HEXMATCH_HAS_AVX512` | 指令集 | x86/x64 且 `HEXMATCH_ENABLE_ALL_SIMD`、MSVC 或同时定义 `__AVX512F__` 与 `__AVX512BW__` 时为 `1`（实现依赖 AVX-512BW） |
+| `HEXMATCH_HAS_NEON` | 指令集 | 目标为 ARM64，或定义了 `__ARM_NEON` / `__ARM_NEON__` 时为 `1` |
+
+使用说明：
+
+- 这些 `HEXMATCH_HAS_*` 宏可由调用者在包含头文件前预先定义（头文件使用 `#ifndef` 保护）；但关闭/强行开启前需确认目标编译器与 CPU 确实支持对应 intrinsics。
+- `HEXMATCH_HAS_*` 只表示编译期可用路径；运行时显式使用 `match_mode::sse41` / `avx2` / `avx512` / `neon` 之前仍应检查 CPU 支持（如 `details::cpu_ok<details::avx2>()`），或直接使用 `match_mode::auto_select`。
+- `HEXMATCH_ARCH_ARM64` 且使用 MSVC 时，头文件包含 `<arm64_neon.h>`；其他支持 NEON 的编译环境包含 `<arm_neon.h>`。
+- 未匹配任何架构宏的平台会回退为纯 scalar 编译路径（所有 `HEXMATCH_ARCH_* = 0`）。
+
+示例：强制编译完整 x86 SIMD 路径（运行时仍需目标 CPU 支持）：
+
+```cpp
+#define HEXMATCH_ENABLE_ALL_SIMD 1
+#include <hex_match.hpp>
+```
+
 ## 模式格式
 
 每个模式字节由两个十六进制字符组成，字节之间可使用空格：

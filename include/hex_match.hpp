@@ -740,7 +740,7 @@ static bool parser_pattern(const std::string_view& data,
     return false;
 }
 
-static bool parser_pattern(std::span<const std::uint8_t> data,
+static inline bool parser_pattern(std::span<const std::uint8_t> data,
                            std::vector<std::uint16_t>& buffer)
 {
     if (data.empty()) {

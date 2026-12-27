@@ -3,7 +3,12 @@ cmake_minimum_required(VERSION 3.20)
 # Select 32-bit Visual Studio builds by default when the caller did not choose
 # an architecture. This must happen before project() enables the C++ toolchain.
 if(WIN32 AND NOT DEFINED CMAKE_GENERATOR_PLATFORM)
-    set(CMAKE_GENERATOR_PLATFORM Win32 CACHE STRING "Target platform" FORCE)
+    if("$ENV{PROCESSOR_ARCHITECTURE}" MATCHES "^(ARM64|arm64|aarch64)$"
+       OR "$ENV{PROCESSOR_ARCHITEW6432}" MATCHES "^(ARM64|arm64|aarch64)$")
+        set(CMAKE_GENERATOR_PLATFORM ARM64 CACHE STRING "Target platform" FORCE)
+    else()
+        set(CMAKE_GENERATOR_PLATFORM Win32 CACHE STRING "Target platform" FORCE)
+    endif()
 endif()
 
 # Use the VS 2019 (v142) toolset by default for E-language builds when the caller

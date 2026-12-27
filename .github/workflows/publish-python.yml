@@ -2,40 +2,85 @@ name: Publish Python Package
 
 on:
   push:
+    branches:
+      - dev
     tags:
       - "v*"
   workflow_dispatch:
 
 jobs:
   build_wheels:
-    name: Build wheels (${{ matrix.os }})
+    name: Build wheels (${{ matrix.artifact }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
+          # Windows x86_64 (AMD64) + x86 (32-bit)
           - os: windows-latest
             archs: AMD64 x86
+            artifact: windows-amd64-x86
+          # Windows ARM64 (native runner, ARMv8 64-bit)
+          - os: windows-11-arm
+            archs: ARM64
+            artifact: windows-arm64
+          # Linux x86_64
+          # ubuntu-latest is only the Docker build host; cibuildwheel builds
+          # portable manylinux (glibc) + musllinux (musl) wheels for every
+          # Linux architecture, covering Ubuntu/Debian/Fedora/RHEL/CentOS/
+          # Rocky/Alma/SUSE/openSUSE/Arch and Alpine/Void(musl), etc.
           - os: ubuntu-latest
             archs: x86_64
+            artifact: linux-x86_64
+          # Linux ARM64 (aarch64) via QEMU emulation (manylinux + musllinux)
+          - os: ubuntu-latest
+            archs: aarch64
+            artifact: linux-aarch64
+          # Linux ARM32 (armv7l) via QEMU emulation (manylinux + musllinux)
+          - os: ubuntu-latest
+            archs: armv7l
+            artifact: linux-armv7l
 
     steps:
       - uses: actions/checkout@v7.0.1
+
+      - name: Set up QEMU for ARM emulation
+        if: runner.os == 'Linux' && matrix.archs != 'x86_64'
+        uses: docker/setup-qemu-action@v4.4.0
+        with:
+          platforms: all
 
       - name: Build wheels
         uses: pypa/cibuildwheel@v4.4.0
         env:
           # abi3 wheel built on cp311 works across Python 3.11+
           CIBW_BUILD: "cp311-*"
-          CIBW_ARCHS_WINDOWS: ${{ matrix.archs }}
-          CIBW_ARCHS_LINUX: ${{ matrix.archs }}
-          # Always pull latest manylinux_2_28 image (latest gcc-toolset with broad glibc 2.28 compatibility)
+          # Generic arch selector: cibuildwheel interprets names per platform
+          # (WIN: AMD64/x86/ARM64, LINUX: x86_64/aarch64/armv7l)
+          CIBW_ARCHS: ${{ matrix.archs }}
+          # Always pull latest manylinux_2_28 image (GCC 14, broad glibc 2.28 compatibility)
           CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:latest
+          CIBW_MANYLINUX_AARCH64_IMAGE: quay.io/pypa/manylinux_2_28_aarch64:latest
+          # armv7l default manylinux_2_31 uses GCC 9.4 (no C++20 <span>);
+          # manylinux_2_35 uses GCC 11 (C++20 support), requires glibc >= 2.35.
+          CIBW_MANYLINUX_ARMV7L_IMAGE: quay.io/pypa/manylinux_2_35_armv7l:latest
+          # Ubuntu 22.04-based armv7l image has GCC 11 (libstdc++ std::views::split
+          # incompatibility with C++20); install GCC 12 at build time instead of
+          # maintaining a custom image. Other Linux images (dnf/apk) skip this.
+          CIBW_BEFORE_ALL_LINUX: |
+            if command -v apt-get >/dev/null 2>&1; then
+              apt-get update
+              apt-get install -y --no-install-recommends gcc-12 g++-12
+              update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-12 200
+              update-alternatives --install /usr/bin/g++ g++ /usr/bin/g++-12 200
+              update-alternatives --install /usr/bin/cc cc /usr/bin/gcc-12 200
+              update-alternatives --install /usr/bin/c++ c++ /usr/bin/g++-12 200
+            fi
           CIBW_TEST_COMMAND: python -c "import libhit; assert libhit.find(b'\x90'*16 + b'\x48\x8b\x05' + b'\x90'*16, '48 8b 05') == 16"
 
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: wheels-${{ matrix.os }}
+          name: wheels-${{ matrix.artifact }}
           path: wheelhouse/*.whl
 
   build_sdist:
@@ -63,6 +108,7 @@ jobs:
     name: Publish to PyPI
     needs: [build_wheels, build_sdist]
     runs-on: ubuntu-latest
+    # Only tag builds publish; dev branch pushes only build and upload artifacts.
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       id-token: write

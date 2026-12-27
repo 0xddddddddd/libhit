@@ -294,7 +294,11 @@
 #if HEXMATCH_ARCH_X86
 #   include <immintrin.h>
 #elif HEXMATCH_HAS_NEON
-#   include <arm_neon.h>
+#   if HEXMATCH_ARCH_ARM64 && defined(_MSC_VER) && !defined(__clang__)
+#       include <arm64_neon.h>
+#   else
+#       include <arm_neon.h>
+#   endif
 #endif
 
 #if defined(_MSC_VER)

@@ -31,8 +31,11 @@ namespace
         switch (static_cast<match_mode>(m)) {
             case match_mode::auto_select:
             case match_mode::scalar:
+                return true;
+#if HEXMATCH_HAS_SSE2
             case match_mode::sse2:
                 return true;
+#endif
 #if HEXMATCH_HAS_SSE41
             case match_mode::sse41:
                 return true;
@@ -45,6 +48,10 @@ namespace
             case match_mode::avx512:
                 return true;
 #endif
+#if HEXMATCH_HAS_NEON
+            case match_mode::neon:
+                return true;
+#endif
             default:
                 return false;
         }
@@ -54,7 +61,9 @@ namespace
     {
         switch (effective_mode(mode)) {
             case match_mode::scalar: return true;
+#if HEXMATCH_HAS_SSE2
             case match_mode::sse2:   return details::cpu_ok<details::sse2>();
+#endif
 #if HEXMATCH_HAS_SSE41
             case match_mode::sse41:  return details::cpu_ok<details::sse41>();
 #endif
@@ -63,6 +72,9 @@ namespace
 #endif
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512: return details::cpu_ok<details::avx512>();
+#endif
+#if HEXMATCH_HAS_NEON
+            case match_mode::neon:   return details::cpu_ok<details::neon>();
 #endif
             default:                 return false;
         }
@@ -77,6 +89,9 @@ namespace
             case match_mode::avx2:   return 128;
 #if HEXMATCH_HAS_AVX512
             case match_mode::avx512: return 256;
+#endif
+#if HEXMATCH_HAS_NEON
+            case match_mode::neon:   return 64;
 #endif
             default:                 return 256;
         }
@@ -758,7 +773,7 @@ namespace
         "libhit",
         "fast hex pattern matcher (simd tail-safe, bounds-checked resolvers, gil released on scans).\n"
         "github: https://github.com/0xddddddddd/libhit\n"
-        "platforms: windows (x86/x64), linux (x86_64); other platforms coming later.\n\n"
+        "platforms: windows (x86/x64/arm64), linux (x86_64/aarch64/armv7l); other platforms coming later.\n\n"
         "notes:\n"
         "  - zero-copy reads via buffer protocol; caller must ensure the scan region\n"
         "    is valid, readable, and not freed/resized during the call.\n"
@@ -790,7 +805,9 @@ PyMODINIT_FUNC PyInit_libhit(void)
 
     PyModule_AddIntConstant(m, "auto", static_cast<long>(match_mode::auto_select));
     PyModule_AddIntConstant(m, "scalar", static_cast<long>(match_mode::scalar));
+#if HEXMATCH_HAS_SSE2
     PyModule_AddIntConstant(m, "sse2", static_cast<long>(match_mode::sse2));
+#endif
 #if HEXMATCH_HAS_SSE41
     PyModule_AddIntConstant(m, "sse41", static_cast<long>(match_mode::sse41));
 #endif
@@ -799,6 +816,9 @@ PyMODINIT_FUNC PyInit_libhit(void)
 #endif
 #if HEXMATCH_HAS_AVX512
     PyModule_AddIntConstant(m, "avx512", static_cast<long>(match_mode::avx512));
+#endif
+#if HEXMATCH_HAS_NEON
+    PyModule_AddIntConstant(m, "neon", static_cast<long>(match_mode::neon));
 #endif
     return m;
 }

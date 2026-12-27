@@ -70,9 +70,16 @@
 *           true  -> FAILURE (invalid or empty signature / no anchor / not found)
 *         Always check `if (!search_pattern(..., match_address, addr))` for a hit,
 *         NOT `if (...)`.
-*      5. Exact-byte anchor required:
-*         Every pattern MUST contain at least one exact byte (mask == 0xFF, e.g.
-*         "48", NOT "??", "4?", or "?8"). Patterns without one fail and return true.
+*      5. Exact-byte anchors required (at least two):
+*         Every pattern MUST contain at least two exact bytes (mask == 0xFF,
+*         e.g. "48 8B", NOT "??", "4?", or "?8"). Patterns with fewer than two
+*         exact bytes fail and return true.
+*         The scanner builds a dual-anchor pre-filter from two distinct anchor
+*         positions. Requiring two anchors avoids the degenerate single-anchor
+*         case where both anchor offsets are identical: in that case the two
+*         comparisons check the same byte position, provide no extra filtering,
+*         and can make cmpeq_mask64() return an all-ones bitmap (every byte in
+*         a block becomes a candidate) on repetitive data.
 *      6. Runtime CPU dispatch:
 *         When passing an explicit match_mode (sse41 / avx2 / avx512 / neon) to
 *         search_pattern(), it does NOT check ISA support automatically. Guard
@@ -2267,12 +2274,20 @@ namespace details
                 return true;
             }
 
+            // Require at least two exact-byte anchors for the dual-anchor
+            // pre-filter. A pattern with 0 or 1 exact anchors would either have
+            // no anchor at all or force both anchor offsets to be identical
+            // (degenerate single-anchor scan, no dual-anchor filtering).
+            // Return true here, following this library's inverted convention:
+            // true = rejected / not found, false = success.
+            if (std::ranges::count_if(keyword, details::is_anchor) < 2)
+                return true;
+
             std::size_t anchor_prev_off = 0;
             std::size_t anchor_next_off = 0;
 
             if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off))
                 return true;
-
 
             auto matcher_context = details::matcher<T>::prepare(keyword);
 
@@ -2298,9 +2313,11 @@ namespace details
             // main loop and match_tail().
             std::size_t matches = 0;
 
+            std::size_t range = static_cast<std::size_t>(end - start);
+
             // Software prefetch look-ahead distance (in bytes), tuned to the scan size
             // (L1 / L2 / L3 / DRAM) by scan_traits<T>::prefetch_distance().
-            std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(static_cast<std::size_t>(end - start));
+            std::size_t pf_distance = details::scan_traits<T>::prefetch_distance(range);
 
             // Sliding window pointer for the earlier anchor (always equals `base + anchor_prev_off`).
             // Advances by `stride` bytes per iteration; subtract `anchor_prev_off` to recover `base`.
@@ -2312,12 +2329,16 @@ namespace details
 
             // Upper bound (inclusive) for `cursor_tail` so every main-loop iteration satisfies
             // `cursor_tail + stride <= end`.
-            // Any remaining bytes after the loop are handled by anchor<T>::impl::match_tail().
-            std::uint8_t* cursor_last = end - stride;
+            // Guard the pointer subtraction: when range < stride, `end - stride` would
+            // form a pointer before `start` (pointer-arithmetic UB), so only evaluate
+            // it on the long-range path. Declared before the goto to avoid C2362.
+            // Declared before goto (avoids C2362); assigned after the range check
+            // so `end - stride` is never evaluated when range < stride (pointer UB).
+            std::uint8_t* cursor_last = nullptr;
 
             // Main scan loop (full `stride` windows only). Ranges shorter than
             // `stride` skip the loop and are handled entirely by match_tail().
-            if (static_cast<std::size_t>(end - start) < stride) {
+            if (range < stride) {
                 goto tail;
             }
 
@@ -2328,7 +2349,7 @@ namespace details
             //   candidate bitmaps and verify the full pattern.
             // - Guaranteed in bounds because `cursor_tail <= end - stride` ensures
             //   `cursor_tail + stride <= end` on every iteration.
-            for (; cursor_tail <= cursor_last; cursor_head += stride, cursor_tail += stride)
+            for (cursor_last = end - stride; cursor_tail <= cursor_last; cursor_head += stride, cursor_tail += stride)
             {
                 details::scan_traits<T>::prefetch(cursor_head, pf_distance);
                 {

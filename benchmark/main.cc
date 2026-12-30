@@ -114,7 +114,7 @@ namespace
             benchmark::Counter::OneK::kIs1024);
     }
 
-    void apply_compare_args(benchmark::internal::Benchmark* b)
+    void apply_compare_args(benchmark::Benchmark* b)
     {
         b->ArgName("MiB");
         for (std::int64_t mb : { 4, 8, 16, 32, 64, 128, 512, 1024 }) {

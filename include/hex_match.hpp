@@ -1354,6 +1354,7 @@ namespace details
         using mask_type = type;
         static constexpr std::size_t block = sizeof(type);
 
+        static HEXMATCH_FORCEINLINE type zero() noexcept { return 0; }
         static HEXMATCH_FORCEINLINE type set1(std::uint8_t v) noexcept
         {
             return static_cast<type>(0x0101010101010101ULL) * v;
@@ -1364,6 +1365,15 @@ namespace details
             std::memcpy(&v, p, sizeof(v));
             return v;
         }
+        static HEXMATCH_FORCEINLINE void store(void* p, type v) noexcept
+        {
+            std::memcpy(p, &v, sizeof(v));
+        }
+        static HEXMATCH_FORCEINLINE void store_aligned(void* p, type v) noexcept
+        {
+            std::memcpy(p, &v, sizeof(v));
+        }
+        static HEXMATCH_FORCEINLINE bool is_zero(type a) noexcept { return a == 0; }
     };
 
 #if HEXMATCH_HAS_SSE2
@@ -1373,14 +1383,26 @@ namespace details
         using mask_type = std::uint16_t;
 
         static constexpr std::size_t block = sizeof(type);
+        static inline type zero() noexcept { return _mm_setzero_si128(); }
         static inline type cmpeq(type a, type b) noexcept { return _mm_cmpeq_epi8(a, b); }
         static inline type band(type a, type b) noexcept { return _mm_and_si128(a, b); }
         static inline type bor(type a, type b) noexcept { return _mm_or_si128(a, b); }
         static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm_movemask_epi8(a)); }
         static inline bool testz(type a) noexcept { return _mm_movemask_epi8(a) == 0; }
+        static inline bool is_zero(type a) noexcept { return _mm_movemask_epi8(_mm_cmpeq_epi8(a, _mm_setzero_si128())) == 0xFFFF; }
         static inline type set1(std::uint8_t v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm_loadu_si128(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm_load_si128(static_cast<const type*>(p)); }
+        static inline void store(void* p, type v) noexcept { _mm_storeu_si128(static_cast<type*>(p), v); }
+        static inline void store_aligned(void* p, type v) noexcept { _mm_store_si128(static_cast<type*>(p), v); }
+        static inline void stream(void* p, type v) noexcept { _mm_stream_si128(static_cast<type*>(p), v); }
+        static inline void sfence() noexcept { _mm_sfence(); }
+        static inline type unpacklo_epi8(type a, type b) noexcept { return _mm_unpacklo_epi8(a, b); }
+        static inline type unpackhi_epi8(type a, type b) noexcept { return _mm_unpackhi_epi8(a, b); }
+        static inline type unpacklo_epi16(type a, type b) noexcept { return _mm_unpacklo_epi16(a, b); }
+        static inline type unpackhi_epi16(type a, type b) noexcept { return _mm_unpackhi_epi16(a, b); }
+        static inline type unpacklo_epi32(type a, type b) noexcept { return _mm_unpacklo_epi32(a, b); }
+        static inline type unpackhi_epi32(type a, type b) noexcept { return _mm_unpackhi_epi32(a, b); }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
             return static_cast<mask_type>(_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)));  // 16 位
@@ -1408,14 +1430,26 @@ namespace details
         using mask_type = std::uint16_t;
 
         static constexpr std::size_t block = sizeof(type);
+        static inline type zero() noexcept { return _mm_setzero_si128(); }
         static inline type cmpeq(type a, type b) noexcept { return _mm_cmpeq_epi8(a, b); }
         static inline type band(type a, type b) noexcept { return _mm_and_si128(a, b); }
         static inline type bor(type a, type b) noexcept { return _mm_or_si128(a, b); }
         static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm_movemask_epi8(a)); }
         static inline bool testz(type a) noexcept { return _mm_testz_si128(a, a) != 0; }
+        static inline bool is_zero(type a) noexcept { return _mm_testz_si128(a, a) != 0; }
         static inline type set1(std::uint8_t v) noexcept { return _mm_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm_loadu_si128(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm_load_si128(static_cast<const type*>(p)); }
+        static inline void store(void* p, type v) noexcept { _mm_storeu_si128(static_cast<type*>(p), v); }
+        static inline void store_aligned(void* p, type v) noexcept { _mm_store_si128(static_cast<type*>(p), v); }
+        static inline void stream(void* p, type v) noexcept { _mm_stream_si128(static_cast<type*>(p), v); }
+        static inline void sfence() noexcept { _mm_sfence(); }
+        static inline type unpacklo_epi8(type a, type b) noexcept { return _mm_unpacklo_epi8(a, b); }
+        static inline type unpackhi_epi8(type a, type b) noexcept { return _mm_unpackhi_epi8(a, b); }
+        static inline type unpacklo_epi16(type a, type b) noexcept { return _mm_unpacklo_epi16(a, b); }
+        static inline type unpackhi_epi16(type a, type b) noexcept { return _mm_unpackhi_epi16(a, b); }
+        static inline type unpacklo_epi32(type a, type b) noexcept { return _mm_unpacklo_epi32(a, b); }
+        static inline type unpackhi_epi32(type a, type b) noexcept { return _mm_unpackhi_epi32(a, b); }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
             return static_cast<mask_type>(_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)));
@@ -1443,13 +1477,25 @@ namespace details
         using mask_type = std::uint32_t;
 
         static constexpr std::size_t block = sizeof(type);
+        static inline type zero() noexcept { return _mm256_setzero_si256(); }
         static inline type cmpeq(type a, type b) noexcept { return _mm256_cmpeq_epi8(a, b); }
         static inline type bor(type a, type b) noexcept { return _mm256_or_si256(a, b); }
         static inline mask_type movemask(type a) noexcept { return static_cast<mask_type>(_mm256_movemask_epi8(a)); }
         static inline bool testz(type a) noexcept { return _mm256_testz_si256(a, a) != 0; }
+        static inline bool is_zero(type a) noexcept { return _mm256_testz_si256(a, a) != 0; }
         static inline type set1(std::uint8_t v) noexcept { return _mm256_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm256_loadu_si256(static_cast<const type*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return _mm256_load_si256(static_cast<const type*>(p)); }
+        static inline void store(void* p, type v) noexcept { _mm256_storeu_si256(static_cast<type*>(p), v); }
+        static inline void store_aligned(void* p, type v) noexcept { _mm256_store_si256(static_cast<type*>(p), v); }
+        static inline void stream(void* p, type v) noexcept { _mm256_stream_si256(static_cast<type*>(p), v); }
+        static inline void sfence() noexcept { _mm_sfence(); }
+        static inline type unpacklo_epi8(type a, type b) noexcept { return _mm256_unpacklo_epi8(a, b); }
+        static inline type unpackhi_epi8(type a, type b) noexcept { return _mm256_unpackhi_epi8(a, b); }
+        static inline type unpacklo_epi16(type a, type b) noexcept { return _mm256_unpacklo_epi16(a, b); }
+        static inline type unpackhi_epi16(type a, type b) noexcept { return _mm256_unpackhi_epi16(a, b); }
+        static inline type unpacklo_epi32(type a, type b) noexcept { return _mm256_unpacklo_epi32(a, b); }
+        static inline type unpackhi_epi32(type a, type b) noexcept { return _mm256_unpackhi_epi32(a, b); }
         static inline type band(type a, type b) noexcept { return _mm256_and_si256(a, b); }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
@@ -1477,10 +1523,23 @@ namespace details
         using type = __m512i;
         using mask_type = std::uint64_t;
         static constexpr std::size_t block = sizeof(type);
+        static inline type zero() noexcept { return _mm512_setzero_si512(); }
         static inline type set1(std::uint8_t v) noexcept { return _mm512_set1_epi8(static_cast<char>(v)); }
         static inline type load(const void* p) noexcept { return _mm512_loadu_si512(p); }
         static inline type load_aligned(const void* p) noexcept { return _mm512_load_si512(static_cast<const type*>(p)); }
+        static inline void store(void* p, type v) noexcept { _mm512_storeu_si512(p, v); }
+        static inline void store_aligned(void* p, type v) noexcept { _mm512_store_si512(static_cast<type*>(p), v); }
+        static inline void stream(void* p, type v) noexcept { _mm512_stream_si512(static_cast<type*>(p), v); }
+        static inline void sfence() noexcept { _mm_sfence(); }
+        static inline type unpacklo_epi8(type a, type b) noexcept { return _mm512_unpacklo_epi8(a, b); }
+        static inline type unpackhi_epi8(type a, type b) noexcept { return _mm512_unpackhi_epi8(a, b); }
+        static inline type unpacklo_epi16(type a, type b) noexcept { return _mm512_unpacklo_epi16(a, b); }
+        static inline type unpackhi_epi16(type a, type b) noexcept { return _mm512_unpackhi_epi16(a, b); }
+        static inline type unpacklo_epi32(type a, type b) noexcept { return _mm512_unpacklo_epi32(a, b); }
+        static inline type unpackhi_epi32(type a, type b) noexcept { return _mm512_unpackhi_epi32(a, b); }
         static inline type band(type a, type b) noexcept { return _mm512_and_si512(a, b); }
+        static inline type bor(type a, type b) noexcept { return _mm512_or_si512(a, b); }
+        static inline bool is_zero(type a) noexcept { return _mm512_test_epi64_mask(a, a) == 0; }
         static inline mask_type kor(mask_type a, mask_type b) noexcept
         {
             return static_cast<mask_type>(_kor_mask64(static_cast<__mmask64>(a), static_cast<__mmask64>(b)));
@@ -1515,6 +1574,7 @@ namespace details
         using mask_type = std::uint16_t;
 
         static constexpr std::size_t block = sizeof(type);
+        static inline type zero() noexcept { return vdupq_n_u8(0); }
         static inline type cmpeq(type a, type b) noexcept { return vceqq_u8(a, b); }
         static inline type band(type a, type b) noexcept { return vandq_u8(a, b); }
         static inline type bor(type a, type b) noexcept { return vorrq_u8(a, b); }
@@ -1550,9 +1610,60 @@ namespace details
             return vget_lane_u32(vpmax_u32(o, o), 0) == 0;
 #endif
         }
+        static inline bool is_zero(type a) noexcept { return testz(a); }
         static inline type set1(std::uint8_t v) noexcept { return vdupq_n_u8(v); }
         static inline type load(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
         static inline type load_aligned(const void* p) noexcept { return vld1q_u8(static_cast<const std::uint8_t*>(p)); }
+        static inline void store(void* p, type v) noexcept { vst1q_u8(static_cast<std::uint8_t*>(p), v); }
+        static inline void store_aligned(void* p, type v) noexcept { vst1q_u8(static_cast<std::uint8_t*>(p), v); }
+        static inline type unpacklo_epi8(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vzip1q_u8(a, b);
+#else
+            return vzipq_u8(a, b).val[0];
+#endif
+        }
+        static inline type unpackhi_epi8(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vzip2q_u8(a, b);
+#else
+            return vzipq_u8(a, b).val[1];
+#endif
+        }
+        static inline type unpacklo_epi16(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vreinterpretq_u8_u16(vzip1q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)));
+#else
+            return vreinterpretq_u8_u16(vzipq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)).val[0]);
+#endif
+        }
+        static inline type unpackhi_epi16(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vreinterpretq_u8_u16(vzip2q_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)));
+#else
+            return vreinterpretq_u8_u16(vzipq_u16(vreinterpretq_u16_u8(a), vreinterpretq_u16_u8(b)).val[1]);
+#endif
+        }
+        static inline type unpacklo_epi32(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vreinterpretq_u8_u32(vzip1q_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)));
+#else
+            return vreinterpretq_u8_u32(vzipq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)).val[0]);
+#endif
+        }
+        static inline type unpackhi_epi32(type a, type b) noexcept
+        {
+#if HEXMATCH_ARCH_ARM64
+            return vreinterpretq_u8_u32(vzip2q_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)));
+#else
+            return vreinterpretq_u8_u32(vzipq_u32(vreinterpretq_u32_u8(a), vreinterpretq_u32_u8(b)).val[1]);
+#endif
+        }
         static inline mask_type cmpeq_mask(type a, type b) noexcept
         {
             return movemask(vceqq_u8(a, b));

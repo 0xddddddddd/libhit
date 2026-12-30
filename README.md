@@ -281,6 +281,7 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 
 ### 吞吐量总览（GiB/s）
 
+> - **横向吞吐对比**：`libhit` vs [`libhat`](https://github.com/BasedInc/libhat) vs `std::search`（x86 & x64，4M–1024M 详细报表）请点击查看 **[benchmark/README.md](benchmark/README.md)**。
 > - **32 MiB** 位于本机 **36 MiB L3** 缓存内（Visual Studio Release，`/GL` + `/LTCG` + `/Oi`）。
 > - **64 MiB 起**超出 L3 缓存，进入主存（DDR5-5200 双通道，理论峰值约 **77.5 GiB/s**）；64–1024 MiB 测试使用 `/O2` + `/Oi` + `/GL` + `/LTCG` 并预留 64B 安全尾区。
 > - 每列加粗分别为 **单线程** 与 **4 线程** 最高值。
@@ -310,156 +311,6 @@ Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近�
 | SSE4.1 | 4 | 130.98 | 66.24 | **73.28** | 70.48 | 67.84 |
 | AVX2 | 1 | **44.52** | **26.51** | **24.31** | **22.83** | **22.78** |
 | AVX2 | 4 | **134.39** | **77.17** | 72.12 | 74.60 | 64.41 |
-
-**简要解读**
-- **L3 命中（32 MiB）**：4 线程 AVX2 达 **140.39 GiB/s**（x86）/ **134.39 GiB/s**（x64），相对同配置 Scalar 分别提升 **4.0×** / **2.1×**。
-- **DRAM 受限（128–1024 MiB）**：单线程稳定在 **21–25 GiB/s**，4 线程接近 DDR5-5200 物理带宽上限（最高 **77.17 GiB/s**）。
-- **Scalar**：受 CPU 计算限制而非内存墙，在 32–1024 MiB 间几乎保持平稳（x86 1T ~9.0–9.5、x64 1T ~14.6–16.7 GiB/s）。
-
-<details>
-<summary>展开查看完整原始数据（Time / CPU / Iterations）</summary>
-
-### 32 MB 数据集
-
-#### x86（`Release\benchmark.exe`）
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 3.00 ms | 3.04 ms | 231 | 10.40 GiB/s |
-| Scalar | 4 | 3.30 ms | 3.43 ms | 228 | 37.84 GiB/s |
-| SSE2 | 1 | 0.750 ms | 0.733 ms | 917 | 41.68 GiB/s |
-| SSE2 | 4 | 0.957 ms | 0.924 ms | 744 | 130.68 GiB/s |
-| SSE4.1 | 1 | 0.755 ms | 0.764 ms | 900 | 41.39 GiB/s |
-| SSE4.1 | 4 | 0.948 ms | 0.924 ms | 744 | 131.80 GiB/s |
-| AVX2 | 1 | 0.672 ms | 0.671 ms | 1025 | 46.53 GiB/s |
-| AVX2 | 4 | 0.890 ms | 0.901 ms | 832 | 140.39 GiB/s |
-
-#### x64（`x64\Release\benchmark.exe`）
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 1.66 ms | 1.65 ms | 427 | 18.81 GiB/s |
-| Scalar | 4 | 1.99 ms | 1.93 ms | 348 | 62.72 GiB/s |
-| SSE2 | 1 | 0.723 ms | 0.695 ms | 944 | 43.20 GiB/s |
-| SSE2 | 4 | 0.937 ms | 0.957 ms | 784 | 133.40 GiB/s |
-| SSE4.1 | 1 | 0.731 ms | 0.741 ms | 907 | 42.75 GiB/s |
-| SSE4.1 | 4 | 0.954 ms | 0.956 ms | 752 | 130.98 GiB/s |
-| AVX2 | 1 | 0.702 ms | 0.699 ms | 983 | 44.52 GiB/s |
-| AVX2 | 4 | 0.930 ms | 0.957 ms | 784 | 134.39 GiB/s |
-
-### 64 MB 数据集
-
-#### x86
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 6.65 ms | 6.55 ms | 105 | 9.40 GiB/s |
-| Scalar | 4 | 7.34 ms | 7.50 ms | 100 | 34.05 GiB/s |
-| SSE2 | 1 | 2.70 ms | 2.69 ms | 267 | 23.16 GiB/s |
-| SSE2 | 4 | 3.90 ms | 4.10 ms | 164 | 64.10 GiB/s |
-| SSE4.1 | 1 | 2.70 ms | 2.58 ms | 273 | 23.18 GiB/s |
-| SSE4.1 | 4 | 3.59 ms | 3.75 ms | 200 | 69.61 GiB/s |
-| AVX2 | 1 | 2.47 ms | 2.46 ms | 286 | 25.33 GiB/s |
-| AVX2 | 4 | 3.79 ms | 3.91 ms | 192 | 65.94 GiB/s |
-
-#### x64
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 3.96 ms | 3.82 ms | 176 | 15.79 GiB/s |
-| Scalar | 4 | 4.63 ms | 4.41 ms | 156 | 53.95 GiB/s |
-| SSE2 | 1 | 2.45 ms | 2.31 ms | 284 | 25.47 GiB/s |
-| SSE2 | 4 | 3.32 ms | 3.12 ms | 220 | 75.34 GiB/s |
-| SSE4.1 | 1 | 2.46 ms | 2.26 ms | 284 | 25.37 GiB/s |
-| SSE4.1 | 4 | 3.77 ms | 3.76 ms | 216 | 66.24 GiB/s |
-| AVX2 | 1 | 2.36 ms | 2.30 ms | 292 | 26.51 GiB/s |
-| AVX2 | 4 | 3.24 ms | 3.02 ms | 228 | 77.17 GiB/s |
-
-### 128 MB 数据集
-
-#### x86
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 13.3 ms | 13.0 ms | 53 | 9.40 GiB/s |
-| Scalar | 4 | 14.5 ms | 14.0 ms | 48 | 34.50 GiB/s |
-| SSE2 | 1 | 5.83 ms | 5.92 ms | 124 | 21.44 GiB/s |
-| SSE2 | 4 | 7.98 ms | 8.14 ms | 96 | 62.64 GiB/s |
-| SSE4.1 | 1 | 5.84 ms | 5.91 ms | 111 | 21.41 GiB/s |
-| SSE4.1 | 4 | 6.79 ms | 6.61 ms | 104 | 73.60 GiB/s |
-| AVX2 | 1 | 5.09 ms | 5.00 ms | 100 | 24.57 GiB/s |
-| AVX2 | 4 | 7.07 ms | 6.67 ms | 96 | 70.77 GiB/s |
-
-#### x64
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 8.38 ms | 8.56 ms | 84 | 14.92 GiB/s |
-| Scalar | 4 | 9.12 ms | 9.18 ms | 80 | 54.84 GiB/s |
-| SSE2 | 1 | 5.61 ms | 5.66 ms | 127 | 22.29 GiB/s |
-| SSE2 | 4 | 7.31 ms | 6.37 ms | 108 | 68.35 GiB/s |
-| SSE4.1 | 1 | 5.30 ms | 5.25 ms | 113 | 23.58 GiB/s |
-| SSE4.1 | 4 | 6.82 ms | 6.66 ms | 108 | 73.28 GiB/s |
-| AVX2 | 1 | 5.14 ms | 4.98 ms | 138 | 24.31 GiB/s |
-| AVX2 | 4 | 6.93 ms | 6.94 ms | 108 | 72.12 GiB/s |
-
-### 512 MB 数据集
-
-#### x86
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 53.7 ms | 51.7 ms | 13 | 9.32 GiB/s |
-| Scalar | 4 | 58.9 ms | 62.5 ms | 12 | 33.94 GiB/s |
-| SSE2 | 1 | 22.2 ms | 22.5 ms | 32 | 22.51 GiB/s |
-| SSE2 | 4 | 29.2 ms | 28.5 ms | 28 | 68.49 GiB/s |
-| SSE4.1 | 1 | 22.4 ms | 22.0 ms | 32 | 22.32 GiB/s |
-| SSE4.1 | 4 | 28.9 ms | 26.2 ms | 28 | 69.29 GiB/s |
-| AVX2 | 1 | 21.1 ms | 21.0 ms | 29 | 23.74 GiB/s |
-| AVX2 | 4 | 30.1 ms | 28.0 ms | 24 | 66.44 GiB/s |
-
-#### x64
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 34.2 ms | 32.0 ms | 20 | 14.62 GiB/s |
-| Scalar | 4 | 36.5 ms | 36.7 ms | 20 | 54.87 GiB/s |
-| SSE2 | 1 | 22.7 ms | 22.0 ms | 27 | 22.04 GiB/s |
-| SSE2 | 4 | 26.3 ms | 24.0 ms | 28 | 76.01 GiB/s |
-| SSE4.1 | 1 | 22.6 ms | 22.4 ms | 30 | 22.14 GiB/s |
-| SSE4.1 | 4 | 28.4 ms | 28.6 ms | 24 | 70.48 GiB/s |
-| AVX2 | 1 | 21.9 ms | 21.5 ms | 32 | 22.83 GiB/s |
-| AVX2 | 4 | 26.8 ms | 25.4 ms | 24 | 74.60 GiB/s |
-
-### 1024 MB 数据集
-
-#### x86
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 111 ms | 109 ms | 6 | 9.01 GiB/s |
-| Scalar | 4 | 116 ms | 117 ms | 8 | 34.51 GiB/s |
-| SSE2 | 1 | 46.4 ms | 44.8 ms | 15 | 21.53 GiB/s |
-| SSE2 | 4 | 59.5 ms | 61.2 ms | 12 | 67.24 GiB/s |
-| SSE4.1 | 1 | 46.6 ms | 45.8 ms | 15 | 21.48 GiB/s |
-| SSE4.1 | 4 | 53.6 ms | 52.1 ms | 12 | 74.59 GiB/s |
-| AVX2 | 1 | 41.8 ms | 40.4 ms | 17 | 23.93 GiB/s |
-| AVX2 | 4 | 56.6 ms | 53.4 ms | 12 | 70.64 GiB/s |
-
-#### x64
-
-| 实现 | 线程数 | Time | CPU | Iterations | 吞吐量 |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 68.2 ms | 64.1 ms | 10 | 14.66 GiB/s |
-| Scalar | 4 | 72.7 ms | 78.1 ms | 8 | 55.02 GiB/s |
-| SSE2 | 1 | 45.0 ms | 42.7 ms | 15 | 22.23 GiB/s |
-| SSE2 | 4 | 56.0 ms | 53.4 ms | 12 | 71.45 GiB/s |
-| SSE4.1 | 1 | 45.0 ms | 44.8 ms | 15 | 22.21 GiB/s |
-| SSE4.1 | 4 | 59.0 ms | 56.0 ms | 12 | 67.84 GiB/s |
-| AVX2 | 1 | 43.9 ms | 43.0 ms | 16 | 22.78 GiB/s |
-| AVX2 | 4 | 62.1 ms | 62.5 ms | 12 | 64.41 GiB/s |
-
-</details>
 
 > 以上为已测量数据，不是跨平台性能保证。测试代码中的缓冲区大小应与对应数据集一致；运行不同数据集时请记录所用代码版本和配置。
 
@@ -537,6 +388,10 @@ opcode = libhit.resolve_value(data, pos, "u8")               # 按类型读取�
 .github/workflows/
   build-e-libhit.yml                  GitHub Actions 自动构建易语言支持库（Win32 v142 / v145）
   publish-python.yml                  GitHub Actions 自动构建并发布 PyPI（abi3 wheel）
+benchmark/                            libhit vs libhat vs std::search 横向对比基准（LIBHIT_BUILD_BENCHMARK=ON 启用）
+  CMakeLists.txt                      对比基准 CMake 配置
+  main.cc                             4M–1024M 多档位对比与美化汇总输出
+  README.md                           x86 & x64 横向吞吐量对比详细报表
 e_libhit/
   CMakeLists.txt                      易语言支持库 CMake 聚合配置
   e_libhit_fne/                       易语言动态支持库（e_libhit.fne）

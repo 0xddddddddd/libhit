@@ -80,18 +80,27 @@
   <PropertyGroup>
     <TargetName>libhit</TargetName>
     <TargetExt>.pyd</TargetExt>
+    <PythonNugetVersion Condition="'$(PythonNugetVersion)'==''">3.15.3</PythonNugetVersion>
+    <AutoDownloadPython Condition="'$(AutoDownloadPython)'==''">true</AutoDownloadPython>
+    <PackagesDir>$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\packages'))</PackagesDir>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='Win32'">
-    <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(MSBuildProjectDirectory)\..\..\packages\pythonx86\tools\include\Python.h')">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\packages\pythonx86\tools'))</PythonRoot>
+    <PythonPackageId>pythonx86</PythonPackageId>
+    <PythonPackageDir>$(PackagesDir)\pythonx86</PythonPackageDir>
+    <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(PythonPackageDir)\tools\include\Python.h')">$(PythonPackageDir)\tools</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(LOCALAPPDATA)\Programs\Python\Python315-32\include\Python.h')">$(LOCALAPPDATA)\Programs\Python\Python315-32</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'==''">$([MSBuild]::GetRegistryValueFromView('HKEY_CURRENT_USER\SOFTWARE\Python\PythonCore\3.15-32\InstallPath', '', '', RegistryView.Registry32))</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'==''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\Python\PythonCore\3.15-32\InstallPath', '', '', RegistryView.Registry32))</PythonRoot>
+    <PythonRoot Condition="'$(PythonRoot)'=='' and '$(AutoDownloadPython)'=='true'">$(PythonPackageDir)\tools</PythonRoot>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Platform)'=='x64'">
-    <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(MSBuildProjectDirectory)\..\..\packages\python\tools\include\Python.h')">$([System.IO.Path]::GetFullPath('$(MSBuildProjectDirectory)\..\..\packages\python\tools'))</PythonRoot>
+    <PythonPackageId>python</PythonPackageId>
+    <PythonPackageDir>$(PackagesDir)\python</PythonPackageDir>
+    <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(PythonPackageDir)\tools\include\Python.h')">$(PythonPackageDir)\tools</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'=='' and Exists('$(LOCALAPPDATA)\Programs\Python\Python315\include\Python.h')">$(LOCALAPPDATA)\Programs\Python\Python315</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'==''">$([MSBuild]::GetRegistryValueFromView('HKEY_CURRENT_USER\SOFTWARE\Python\PythonCore\3.15\InstallPath', '', '', RegistryView.Registry64))</PythonRoot>
     <PythonRoot Condition="'$(PythonRoot)'==''">$([MSBuild]::GetRegistryValueFromView('HKEY_LOCAL_MACHINE\SOFTWARE\Python\PythonCore\3.15\InstallPath', '', '', RegistryView.Registry64))</PythonRoot>
+    <PythonRoot Condition="'$(PythonRoot)'=='' and '$(AutoDownloadPython)'=='true'">$(PythonPackageDir)\tools</PythonRoot>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
     <ClCompile>
@@ -173,6 +182,24 @@
       <EnableSegmentHeap>true</EnableSegmentHeap>
     </Manifest>
   </ItemDefinitionGroup>
+  <Target Name="EnsurePythonPackage"
+          BeforeTargets="CheckPythonRoot;ClCompile"
+          Condition="'$(AutoDownloadPython)'=='true' and '$(PythonRoot)'=='$(PythonPackageDir)\tools' and (!Exists('$(PythonPackageDir)\tools\include\Python.h') or !Exists('$(PythonPackageDir)\tools\libs\python3.lib'))">
+    <PropertyGroup>
+      <_PythonNupkgUrl>https://api.nuget.org/v3-flatcontainer/$(PythonPackageId)/$(PythonNugetVersion)/$(PythonPackageId).$(PythonNugetVersion).nupkg</_PythonNupkgUrl>
+      <_PythonNupkgFile>$(PythonPackageDir)\$(PythonPackageId).$(PythonNugetVersion).nupkg</_PythonNupkgFile>
+    </PropertyGroup>
+    <Message Importance="High" Text="Downloading NuGet package $(PythonPackageId) $(PythonNugetVersion) to $(PythonPackageDir)..." />
+    <MakeDir Directories="$(PythonPackageDir)" />
+    <DownloadFile SourceUrl="$(_PythonNupkgUrl)"
+                  DestinationFolder="$(PythonPackageDir)"
+                  DestinationFileName="$(PythonPackageId).$(PythonNugetVersion).nupkg"
+                  Retries="3" />
+    <Unzip SourceFiles="$(_PythonNupkgFile)"
+           DestinationFolder="$(PythonPackageDir)"
+           OverwriteReadOnlyFiles="true" />
+    <Delete Files="$(_PythonNupkgFile)" />
+  </Target>
   <Target Name="CheckPythonRoot" BeforeTargets="ClCompile">
     <Error Condition="'$(PythonRoot)'=='' or !Exists('$(PythonRoot)\include\Python.h')"
            Text="Python $(Platform) headers not found. Install Python for $(Platform) or pass /p:PythonRoot=&lt;path&gt;." />

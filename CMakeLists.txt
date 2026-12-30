@@ -36,6 +36,7 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON)
 option(LIBHIT_BUILD_PYTHON "Build Python extension module" OFF)
 option(LIBHIT_BUILD_E "Build E-language support library (Windows only)" OFF)
 option(LIBHIT_BUILD_TESTS "Build examples, tests, and benchmark" ON)
+option(LIBHIT_BUILD_BENCHMARK "Build libhit vs libhat vs std::search comparison benchmark" OFF)
 option(LIBHIT_MARCH_NATIVE "Enable -march=native on non-MSVC compilers" ON)
 
 # Shared header-only library target used by the independent example projects.
@@ -102,6 +103,10 @@ if(LIBHIT_BUILD_TESTS)
     add_subdirectory(test/random)
     add_subdirectory(test/contract)
     add_subdirectory(test)
+endif()
+
+if(LIBHIT_BUILD_BENCHMARK)
+    add_subdirectory(benchmark)
 endif()
 
 if(LIBHIT_BUILD_PYTHON)

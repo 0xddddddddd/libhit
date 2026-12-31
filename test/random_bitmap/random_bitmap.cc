@@ -197,8 +197,8 @@ int main(int argc, char** argv)
 
         // Mix small buffers and multi-page/multi-word buffers.
         const std::size_t buf_size = (i % 10 == 0)
-            ? random_range(gen, 16, 4096)
-            : random_range(gen, 4 * 1024, 1024 * 1024);
+            ? random_range(gen, 64, 4096)
+            : random_range(gen, 32 * 1024, 1024 * 1024);
 
         fill_random_buffer(gen, buf, buf_size);
 

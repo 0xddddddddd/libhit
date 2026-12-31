@@ -1,6 +1,12 @@
 #ifndef BENCHMARK_STATIC_DEFINE
 #   define BENCHMARK_STATIC_DEFINE
 #endif
+#ifndef NOMINMAX
+#   define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#   define WIN32_LEAN_AND_MEAN
+#endif
 
 #include <benchmark/benchmark.h>
 
@@ -27,6 +33,20 @@
 
 #include <hex_match.hpp>
 #include <hex_bitmap_builder.hpp>
+
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+extern "C" {
+#include <yara/ahocorasick.h>
+#include <yara/arena.h>
+#include <yara/atoms.h>
+#include <yara/compiler.h>
+#include <yara/error.h>
+#include <yara/mem.h>
+// Lookup table consumed by atoms.c's yr_atoms_heuristic_quality (avoids linking libyara.c business init).
+std::uint8_t yr_lowercase[256];
+}
+#include <cctype>
+#endif
 
 // Compile-time macro gate for AVX-512 benchmarks:
 // Enabled automatically only when compiling with AVX-512F + AVX-512BW,
@@ -413,6 +433,275 @@ namespace
 
         report_stats(state, buf_size);
     }
+
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+    // -----------------------------
+    // YARA core algorithm only:
+    //   atom extraction (atoms.c) + Aho-Corasick automaton (ahocorasick.c)
+    //   + verbatim transition-table loop (no compiler/rules/exec/modules/callbacks).
+    // -----------------------------
+    struct YaraCorePattern
+    {
+        YR_ARENA* arena = nullptr;
+        const YR_AC_TRANSITION* transition_table = nullptr;
+        const std::uint32_t* match_table = nullptr;
+        const YR_AC_MATCH* match_pool = nullptr;
+        std::vector<std::uint8_t> pat_val;
+        std::vector<std::uint8_t> pat_mask;
+        std::size_t pat_len = 0;
+
+        YaraCorePattern() = default;
+        YaraCorePattern(const YaraCorePattern&) = delete;
+        YaraCorePattern& operator=(const YaraCorePattern&) = delete;
+        YaraCorePattern(YaraCorePattern&& other) noexcept
+            : arena(std::exchange(other.arena, nullptr)),
+              transition_table(std::exchange(other.transition_table, nullptr)),
+              match_table(std::exchange(other.match_table, nullptr)),
+              match_pool(std::exchange(other.match_pool, nullptr)),
+              pat_val(std::move(other.pat_val)),
+              pat_mask(std::move(other.pat_mask)),
+              pat_len(std::exchange(other.pat_len, 0))
+        {
+        }
+        YaraCorePattern& operator=(YaraCorePattern&& other) noexcept
+        {
+            if (this != &other) {
+                reset();
+                arena = std::exchange(other.arena, nullptr);
+                transition_table = std::exchange(other.transition_table, nullptr);
+                match_table = std::exchange(other.match_table, nullptr);
+                match_pool = std::exchange(other.match_pool, nullptr);
+                pat_val = std::move(other.pat_val);
+                pat_mask = std::move(other.pat_mask);
+                pat_len = std::exchange(other.pat_len, 0);
+            }
+            return *this;
+        }
+
+        void reset() noexcept
+        {
+            if (arena) {
+                yr_arena_release(arena);
+                arena = nullptr;
+            }
+            transition_table = nullptr;
+            match_table = nullptr;
+            match_pool = nullptr;
+        }
+
+        ~YaraCorePattern() { reset(); }
+
+        static YaraCorePattern compile(const std::string& pat_str)
+        {
+            YaraCorePattern out;
+            std::vector<std::uint16_t> parsed;
+            if (parser_pattern(pat_str, parsed) || parsed.empty()) {
+                return out;
+            }
+
+            out.pat_len = parsed.size();
+            out.pat_val.resize(out.pat_len);
+            out.pat_mask.resize(out.pat_len);
+            for (std::size_t i = 0; i < out.pat_len; ++i) {
+                out.pat_mask[i] = static_cast<std::uint8_t>(parsed[i] >> 8);
+                out.pat_val[i] = static_cast<std::uint8_t>(parsed[i] & 0xFF);
+            }
+
+            // Pick the highest-quality atom from exact-byte runs using YARA's own
+            // yr_atoms_extract_from_string + yr_atoms_heuristic_quality (no RE/grammar layer).
+            YR_ATOMS_CONFIG atoms_cfg{};
+            atoms_cfg.get_atom_quality = yr_atoms_heuristic_quality;
+
+            int best_quality = -1;
+            YR_ATOM best_atom{};
+            std::uint16_t best_backtrack = 0;
+
+            std::size_t i = 0;
+            while (i < out.pat_len) {
+                if (out.pat_mask[i] != 0xFF) {
+                    ++i;
+                    continue;
+                }
+                const std::size_t run_beg = i;
+                while (i < out.pat_len && out.pat_mask[i] == 0xFF) {
+                    ++i;
+                }
+                const std::size_t run_len = i - run_beg;
+                YR_ATOM_LIST_ITEM* atoms = nullptr;
+                YR_MODIFIER modifier{};
+                int min_q = 0;
+                if (yr_atoms_extract_from_string(&atoms_cfg,
+                                                 out.pat_val.data() + run_beg,
+                                                 static_cast<int>(run_len),
+                                                 modifier,
+                                                 &atoms,
+                                                 &min_q) == ERROR_SUCCESS &&
+                    atoms != nullptr) {
+                    for (YR_ATOM_LIST_ITEM* it = atoms; it != nullptr; it = it->next) {
+                        const int q = yr_atoms_heuristic_quality(&atoms_cfg, &it->atom);
+                        if (q > best_quality || (q == best_quality && it->atom.length > best_atom.length)) {
+                            best_quality = q;
+                            best_atom = it->atom;
+                            best_backtrack = static_cast<std::uint16_t>(run_beg + it->backtrack);
+                        }
+                    }
+                    yr_atoms_list_destroy(atoms);
+                }
+            }
+
+            if (best_atom.length == 0) {
+                return out;
+            }
+
+            if (yr_arena_create(YR_NUM_SECTIONS, 1024, &out.arena) != ERROR_SUCCESS) {
+                out.arena = nullptr;
+                return out;
+            }
+
+            // Reserve one dummy YR_STRING slot only because yr_ac_add_string resolves string_idx.
+            YR_ARENA_REF dummy_str_ref{};
+            if (yr_arena_allocate_struct(out.arena, YR_STRINGS_TABLE, sizeof(YR_STRING), &dummy_str_ref, EOL) != ERROR_SUCCESS) {
+                return out;
+            }
+
+            YR_AC_AUTOMATON* automaton = nullptr;
+            if (yr_ac_automaton_create(out.arena, &automaton) != ERROR_SUCCESS) {
+                return out;
+            }
+
+            YR_ATOM_LIST_ITEM item{};
+            item.atom = best_atom;
+            item.backtrack = best_backtrack;
+            item.forward_code_ref = YR_ARENA_REF{ UINT32_MAX, UINT32_MAX };
+            item.backward_code_ref = YR_ARENA_REF{ UINT32_MAX, UINT32_MAX };
+            item.next = nullptr;
+
+            if (yr_ac_add_string(automaton, nullptr, 0, &item, out.arena) != ERROR_SUCCESS ||
+                yr_ac_compile(automaton, out.arena) != ERROR_SUCCESS) {
+                yr_ac_automaton_destroy(automaton);
+                return out;
+            }
+
+            yr_ac_automaton_destroy(automaton);
+
+            out.transition_table = static_cast<const YR_AC_TRANSITION*>(
+                yr_arena_get_ptr(out.arena, YR_AC_TRANSITION_TABLE, 0));
+            out.match_table = static_cast<const std::uint32_t*>(
+                yr_arena_get_ptr(out.arena, YR_AC_STATE_MATCHES_TABLE, 0));
+            out.match_pool = static_cast<const YR_AC_MATCH*>(
+                yr_arena_get_ptr(out.arena, YR_AC_STATE_MATCHES_POOL, 0));
+            return out;
+        }
+
+        bool valid() const noexcept
+        {
+            return transition_table != nullptr && match_table != nullptr && match_pool != nullptr;
+        }
+
+        template <bool Exact>
+        const std::uint8_t* scan(const std::uint8_t* data, std::size_t size) const noexcept
+        {
+            const YR_AC_TRANSITION* __restrict tt = transition_table;
+            const std::uint32_t* __restrict mt = match_table;
+            const YR_AC_MATCH* __restrict mp = match_pool;
+            const std::uint8_t* __restrict pv = pat_val.data();
+            const std::uint8_t* __restrict pm = pat_mask.data();
+            const std::size_t plen = pat_len;
+
+            auto verify = [&](std::size_t pos) noexcept -> bool {
+                if (pos + plen > size) {
+                    return false;
+                }
+                if constexpr (Exact) {
+                    return std::memcmp(data + pos, pv, plen) == 0;
+                } else {
+                    for (std::size_t k = 0; k < plen; ++k) {
+                        if ((data[pos + k] & pm[k]) != pv[k]) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            };
+
+            std::size_t i = 0;
+            std::uint32_t state = YR_AC_ROOT_STATE;
+
+            while (i < size) {
+                if (mt[state] != 0) {
+                    const YR_AC_MATCH* m = &mp[mt[state] - 1];
+                    while (m != nullptr) {
+                        if (m->backtrack <= i && verify(i - m->backtrack)) {
+                            return data + (i - m->backtrack);
+                        }
+                        m = m->next;
+                    }
+                }
+
+                const std::uint16_t index = static_cast<std::uint16_t>(data[i++] + 1);
+                YR_AC_TRANSITION transition = tt[state + index];
+
+                while (YR_AC_INVALID_TRANSITION(transition, index)) {
+                    if (state != YR_AC_ROOT_STATE) {
+                        state = YR_AC_NEXT_STATE(tt[state]);
+                        transition = tt[state + index];
+                    } else {
+                        transition = 0;
+                        break;
+                    }
+                }
+
+                state = YR_AC_NEXT_STATE(transition);
+            }
+
+            if (mt[state] != 0) {
+                const YR_AC_MATCH* m = &mp[mt[state] - 1];
+                while (m != nullptr) {
+                    if (m->backtrack <= i && verify(i - m->backtrack)) {
+                        return data + (i - m->backtrack);
+                    }
+                    m = m->next;
+                }
+            }
+
+            return data + size;
+        }
+    };
+
+    YaraCorePattern& yara_pattern(bool exact)
+    {
+        static YaraCorePattern wc;
+        static YaraCorePattern ex;
+        return exact ? ex : wc;
+    }
+
+    template <bool Exact>
+    void BM_yara_core(benchmark::State& state)
+    {
+        const std::size_t buf_size = static_cast<std::size_t>(state.range(0)) * kMiB;
+        auto& f = fixture();
+        const std::size_t hit_pos = f.prepare(buf_size);
+
+        const YaraCorePattern& compiled = yara_pattern(Exact);
+        if (!compiled.valid()) {
+            state.SkipWithError("yara_core: automaton compile failed");
+            return;
+        }
+
+        const std::uint8_t* begin = f.buf.data();
+        if (compiled.scan<Exact>(begin, buf_size) != begin + hit_pos) {
+            state.SkipWithError("yara_core: wrong match result");
+            return;
+        }
+
+        for (auto _ : state) {
+            const std::uint8_t* addr = compiled.scan<Exact>(begin, buf_size);
+            benchmark::DoNotOptimize(addr);
+        }
+
+        report_stats(state, buf_size);
+    }
+#endif
     void rewrite_iec_units(std::string& text)
     {
         static constexpr std::pair<std::string_view, std::string_view> kMap[] = {
@@ -730,8 +1019,10 @@ namespace
             const std::vector<RatioSpec> specs = {
                 { "wildcard: libhit/auto vs libhat/auto", "wildcard", "libhit/auto", "libhat/auto" },
                 { "wildcard: libhit/auto vs std_search",  "wildcard", "libhit/auto", "std_search"  },
+                { "wildcard: libhit/auto vs yara/ac",     "wildcard", "libhit/auto", "yara/ac"     },
                 { "exact:    libhit/auto vs libhat/auto", "exact",    "libhit/auto", "libhat/auto" },
                 { "exact:    libhit/auto vs std_search",  "exact",    "libhit/auto", "std_search"  },
+                { "exact:    libhit/auto vs yara/ac",     "exact",    "libhit/auto", "yara/ac"     },
             };
 
             std::set<std::int64_t> all_sizes;
@@ -857,6 +1148,10 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Neon, false)
 
 BENCHMARK(BM_std_search_wildcard)
     ->Name("wildcard/std_search")->Apply(apply_compare_args);
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+BENCHMARK_TEMPLATE(BM_yara_core, false)
+    ->Name("wildcard/yara/ac")->Apply(apply_compare_args);
+#endif
 
 BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, false)
     ->Name("wildcard/bitmap/tile")->Apply(apply_compare_args);
@@ -887,6 +1182,10 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Auto, true)
     ->Name("exact/libhat/auto")->Apply(apply_compare_args);
 BENCHMARK(BM_std_search_exact)
     ->Name("exact/std_search")->Apply(apply_compare_args);
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+BENCHMARK_TEMPLATE(BM_yara_core, true)
+    ->Name("exact/yara/ac")->Apply(apply_compare_args);
+#endif
 
 BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, true)
     ->Name("exact/bitmap/tile")->Apply(apply_compare_args);
@@ -895,6 +1194,16 @@ BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, simd_mode::auto_select, true)
 
 int main(int argc, char** argv)
 {
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+    for (int i = 0; i < 256; ++i) {
+        yr_lowercase[i] = static_cast<std::uint8_t>(std::tolower(i));
+    }
+    if (yr_heap_alloc() != ERROR_SUCCESS) {
+        return 1;
+    }
+    yara_pattern(false) = YaraCorePattern::compile(kWildcardPatternStr);
+    yara_pattern(true) = YaraCorePattern::compile(kExactPatternStr);
+#endif
     bool use_custom_console = true;
     bool use_color = true;
     for (int i = 1; i < argc; ++i) {
@@ -931,5 +1240,10 @@ int main(int argc, char** argv)
     }
 
     benchmark::Shutdown();
+#ifdef LIBHIT_BENCHMARK_ENABLE_YARA
+    yara_pattern(false).reset();
+    yara_pattern(true).reset();
+    yr_heap_free();
+#endif
     return 0;
 }

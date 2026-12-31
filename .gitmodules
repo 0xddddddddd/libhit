@@ -2,3 +2,7 @@
 	path = third-party/benchmark
 	url = https://github.com/google/benchmark.git
 	version = v1.10.0
+[submodule "third-party/yara"]
+	path = third-party/yara
+	url = https://github.com/VirusTotal/yara.git
+	version = v4.6.0

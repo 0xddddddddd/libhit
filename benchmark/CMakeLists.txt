@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 option(LIBHIT_BENCHMARK_MARCH_NATIVE "Enable -march=native on non-MSVC compilers" ON)
 option(LIBHIT_BENCHMARK_AVX512 "Enable AVX-512 benchmarks" OFF)
+option(LIBHIT_BENCHMARK_YARA "Enable libyara core algorithm benchmark" ON)
+option(LIBHIT_FETCH_YARA "Fetch VirusTotal/yara v4.6.0 if local checkout is missing" ON)
 option(LIBHIT_FETCH_LIBHAT "Fetch BasedInc/libhat if local checkout is missing" ON)
 
 set(LIBHIT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../include"
@@ -16,6 +18,8 @@ set(LIBHIT_BENCHMARK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/benc
     CACHE PATH "Path to local Google Benchmark source directory")
 set(LIBHAT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/libhat"
     CACHE PATH "Optional local BasedInc/libhat source directory")
+set(LIBYARA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/yara"
+    CACHE PATH "Optional local VirusTotal/yara source directory")
 
 # 1. libhit (header-only)
 if(NOT TARGET libhit)
@@ -80,6 +84,54 @@ target_link_libraries(libhit_compare_benchmark PRIVATE
     libhat::libhat
     benchmark::benchmark
 )
+
+# 4. VirusTotal/yara core algorithm only (no compiler/rules/exec/modules/scanner business layer)
+if(LIBHIT_BENCHMARK_YARA)
+    if(NOT EXISTS "${LIBYARA_SOURCE_DIR}/libyara/ahocorasick.c")
+        if(NOT LIBHIT_FETCH_YARA)
+            message(FATAL_ERROR
+                "yara is missing at '${LIBYARA_SOURCE_DIR}'. "
+                "Enable LIBHIT_FETCH_YARA or provide the source directory.")
+        endif()
+        include(FetchContent)
+        FetchContent_Declare(yara
+            GIT_REPOSITORY https://github.com/VirusTotal/yara.git
+            GIT_TAG v4.6.0
+            GIT_SHALLOW TRUE
+            SOURCE_DIR "${LIBYARA_SOURCE_DIR}"
+        )
+        FetchContent_MakeAvailable(yara)
+    endif()
+
+    set(LIBYARA_DIR "${LIBYARA_SOURCE_DIR}/libyara")
+    add_library(yara_core STATIC
+        "${LIBYARA_DIR}/ahocorasick.c"
+        "${LIBYARA_DIR}/arena.c"
+        "${LIBYARA_DIR}/atoms.c"
+        "${LIBYARA_DIR}/bitmask.c"
+        "${LIBYARA_DIR}/mem.c"
+        "${LIBYARA_DIR}/stack.c"
+        "${LIBYARA_DIR}/stream.c"
+    )
+    target_include_directories(yara_core PUBLIC
+        "${LIBYARA_DIR}/include"
+        "${LIBYARA_DIR}"
+        "${LIBYARA_SOURCE_DIR}"
+    )
+    target_compile_definitions(yara_core PRIVATE
+        _CRT_SECURE_NO_WARNINGS
+        YR_BUILDING_STATIC_LIB
+        BUCKETS_128
+        CHECKSUM_1B
+    )
+    if(MSVC)
+        target_compile_options(yara_core PRIVATE /wd4005 /wd4273 /wd4090 /wd4244 /wd4267 /wd4996)
+    endif()
+    set_property(TARGET yara_core PROPERTY FOLDER "third-party")
+
+    target_link_libraries(libhit_compare_benchmark PRIVATE yara_core)
+    target_compile_definitions(libhit_compare_benchmark PRIVATE LIBHIT_BENCHMARK_ENABLE_YARA=1)
+endif()
 
 if(WIN32)
     target_link_libraries(libhit_compare_benchmark PRIVATE shlwapi)

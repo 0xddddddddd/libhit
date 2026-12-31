@@ -1,10 +1,11 @@
-# libhit vs libhat vs std::search 性能对比报表（x86 & x64）
+# libhit vs libhat vs yara/ac vs std::search 性能对比报表（x86 & x64）
 
 基于本地 Google Benchmark（`../third-party/benchmark` v1.10.0），在 **x64** 与 **x86 (Win32)** 双架构、**4 MiB ～ 1024 MiB** 全 8 档数据规模下对比：
 
 - **`libhit`**（`../include/hex_match.hpp`）
 - **`bitmap`**（`../include/hex_bitmap.hpp` + `../include/hex_bitmap_builder.hpp`，2-gram 预建位图索引：`tile_layout` / `word_layout`）
 - **`libhat`**（[BasedInc/libhat](https://github.com/BasedInc/libhat) `v0.11.1`）
+- **`yara/ac`**（[VirusTotal/yara](https://github.com/VirusTotal/yara) `v4.6.0` **纯核心算法层**：仅 `ahocorasick.c` / `atoms.c` / `arena.c` / `bitmask.c` / `mem.c` / `stack.c` / `stream.c` 共 7 个核心文件，不含规则编译器/VM/模块/回调等业务层）
 - **`std::search`**（C++ 标准库）
 
 > **阅读与高亮说明**
@@ -1043,7 +1044,125 @@ exact/bitmap/word/MiB:1024/real_time/threads:4           0.136 ms        0.136 m
 
 ---
 
-## 六、构建与运行
+## 六、YARA 核心算法（`yara/ac`）x64 & x86 实测对比（2026-12-31）
+
+仅链接 `third-party/yara` 的 **7 个纯核心 `.c` 文件**（`ahocorasick.c`、`arena.c`、`atoms.c`、`bitmask.c`、`mem.c`、`stack.c`、`stream.c`，不含 `compiler.c`、`rules.c`、`exec.c`、`scanner.c`、`libyara.c` 及任何业务模块）：使用 `yr_atoms_extract_from_string` + `yr_atoms_heuristic_quality` 提取最高质量 atom，经 `yr_ac_automaton_create` / `yr_ac_add_string` / `yr_ac_compile` 构建真实 `YR_AC_TRANSITION` 状态转移表，并在计时循环内直接执行原版 Aho-Corasick 转移循环 + 内联校验（无回调/超时/匹配链表开销）。
+
+> 注：测试参数为 `Release` / `--benchmark_min_time=0.1s` / 32 逻辑核 / L3 36 MiB / `libhit/auto = avx2`；`bitmap` 在 32 位 x86（WOW64）下 1024 MiB 索引超过最大连续可用 VA 块（~2042 MiB），因此 x86 组仅运行无索引实现。
+
+### 6.1 x64 · 通配符模式（`wildcard`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `yara/ac` (1T) | 1T 倍率 (`libhit`/`yara`) | `libhit/auto` (4T) | `libhat/auto` (4T) | `yara/ac` (4T) | 4T 倍率 (`libhit`/`yara`) | `bitmap/tile` (1T / 4T) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | 55.93 GiB/s | 49.39 GiB/s | 1.67 GiB/s | **33.50×** | 194.99 GiB/s | 189.12 GiB/s | 6.29 GiB/s | **31.00×** | **`6.51 / 26.00 TiB/s`** |
+| 8 MiB | 54.69 GiB/s | 49.49 GiB/s | 1.63 GiB/s | **33.58×** | 212.50 GiB/s | 182.24 GiB/s | 6.46 GiB/s | **32.88×** | **`12.62 / 46.88 TiB/s`** |
+| 16 MiB | 53.80 GiB/s | 37.68 GiB/s | 1.65 GiB/s | **32.60×** | 212.19 GiB/s | 132.09 GiB/s | 6.36 GiB/s | **33.34×** | **`22.15 / 71.72 TiB/s`** |
+| 32 MiB | 37.11 GiB/s | 19.67 GiB/s | 1.64 GiB/s | **22.68×** | 94.67 GiB/s | 59.36 GiB/s | 6.40 GiB/s | **14.80×** | **`34.73 / 131.38 TiB/s`** |
+| 64 MiB | 23.31 GiB/s | 17.10 GiB/s | 1.67 GiB/s | **13.99×** | 65.18 GiB/s | 52.93 GiB/s | 5.86 GiB/s | **11.12×** | **`47.68 / 183.41 TiB/s`** |
+| 128 MiB | 21.80 GiB/s | 16.30 GiB/s | 1.64 GiB/s | **13.26×** | 61.43 GiB/s | 53.61 GiB/s | 6.21 GiB/s | **9.89×** | **`58.90 / 219.45 TiB/s`** |
+| 512 MiB | 21.49 GiB/s | 16.23 GiB/s | 1.67 GiB/s | **12.88×** | 59.75 GiB/s | 50.37 GiB/s | 6.14 GiB/s | **9.73×** | **`54.46 / 215.24 TiB/s`** |
+| 1024 MiB | 22.14 GiB/s | 16.39 GiB/s | 1.64 GiB/s | **13.48×** | 64.16 GiB/s | 53.96 GiB/s | 6.05 GiB/s | **10.60×** | **`46.77 / 162.90 TiB/s`** |
+
+### 6.2 x64 · 精确字节模式（`exact`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `yara/ac` (1T) | 1T 倍率 (`libhit`/`yara`) | `libhit/auto` (4T) | `libhat/auto` (4T) | `yara/ac` (4T) | 4T 倍率 (`libhit`/`yara`) | `bitmap/tile` (1T / 4T) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | 56.24 GiB/s | 50.33 GiB/s | 1.40 GiB/s | **40.19×** | 207.22 GiB/s | 171.94 GiB/s | 5.11 GiB/s | **40.59×** | **`4.38 / 14.70 TiB/s`** |
+| 8 MiB | 56.00 GiB/s | 49.39 GiB/s | 1.36 GiB/s | **41.15×** | 211.86 GiB/s | 189.19 GiB/s | 4.34 GiB/s | **48.79×** | **`8.15 / 30.76 TiB/s`** |
+| 16 MiB | 51.41 GiB/s | 36.93 GiB/s | 0.90 GiB/s | **56.88×** | 209.73 GiB/s | 131.79 GiB/s | 3.39 GiB/s | **61.79×** | **`16.56 / 55.74 TiB/s`** |
+| 32 MiB | 23.77 GiB/s | 17.98 GiB/s | 1.24 GiB/s | **19.16×** | 70.12 GiB/s | 59.12 GiB/s | 4.07 GiB/s | **17.23×** | **`28.14 / 89.05 TiB/s`** |
+| 64 MiB | 18.13 GiB/s | 16.01 GiB/s | 0.83 GiB/s | **21.93×** | 60.39 GiB/s | 52.73 GiB/s | 3.71 GiB/s | **16.28×** | **`30.69 / 116.14 TiB/s`** |
+| 128 MiB | 18.17 GiB/s | 14.53 GiB/s | 1.17 GiB/s | **15.47×** | 59.51 GiB/s | 52.39 GiB/s | 4.12 GiB/s | **14.46×** | **`40.08 / 169.12 TiB/s`** |
+| 512 MiB | 17.93 GiB/s | 11.52 GiB/s | 1.32 GiB/s | **13.63×** | 57.87 GiB/s | 52.03 GiB/s | 3.75 GiB/s | **15.45×** | **`54.27 / 215.40 TiB/s`** |
+| 1024 MiB | 19.90 GiB/s | 15.51 GiB/s | 0.98 GiB/s | **20.40×** | 56.48 GiB/s | 54.50 GiB/s | 4.15 GiB/s | **13.61×** | **`38.08 / 158.17 TiB/s`** |
+
+### 6.3 x86（Win32）· 通配符模式（`wildcard`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `std_search` (1T) | `yara/ac` (1T) | 1T 倍率 (`libhit`/`yara`) | `libhit/auto` (4T) | `libhat/auto` (4T) | `std_search` (4T) | `yara/ac` (4T) | 4T 倍率 (`libhit`/`yara`) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | **`50.51`** | 43.33 | 1.22 | 0.97 | **51.99×** | **`194.73`** | 155.42 | 4.17 | 3.70 | **52.70×** |
+| 8 MiB | **`51.95`** | 42.13 | 1.15 | 0.88 | **59.31×** | **`198.70`** | 141.97 | 4.44 | 3.57 | **55.62×** |
+| 16 MiB | **`49.02`** | 22.96 | 1.04 | 0.83 | **59.34×** | **`193.75`** | 60.87 | 4.33 | 3.18 | **60.99×** |
+| 32 MiB | **`34.25`** | 15.75 | 1.14 | 1.02 | **33.52×** | **`82.47`** | 49.97 | 4.63 | 3.65 | **22.57×** |
+| 64 MiB | **`22.38`** | 13.09 | 1.17 | 0.84 | **26.52×** | **`61.71`** | 48.58 | 4.29 | 3.08 | **20.07×** |
+| 128 MiB | **`20.46`** | 14.29 | 1.19 | 0.81 | **25.38×** | **`63.17`** | 48.28 | 3.24 | 3.44 | **18.37×** |
+| 512 MiB | **`20.33`** | 14.16 | 1.10 | 1.01 | **20.03×** | **`64.02`** | 47.75 | 3.38 | 3.24 | **19.74×** |
+| 1024 MiB | **`20.44`** | 13.84 | 1.05 | 0.92 | **22.18×** | **`62.03`** | 47.52 | 3.50 | 2.99 | **20.77×** |
+
+### 6.4 x86（Win32）· 精确字节模式（`exact`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `std_search` (1T) | `yara/ac` (1T) | 1T 倍率 (`libhit`/`yara`) | `libhit/auto` (4T) | `libhat/auto` (4T) | `std_search` (4T) | `yara/ac` (4T) | 4T 倍率 (`libhit`/`yara`) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | **`50.50`** | 44.25 | 7.96 | 1.16 | **43.59×** | **`170.13`** | 168.07 | 36.24 | 4.33 | **39.29×** |
+| 8 MiB | **`42.53`** | 41.90 | 11.02 | 1.13 | **37.79×** | **`175.97`** | 167.52 | 44.56 | 3.31 | **53.14×** |
+| 16 MiB | **`47.20`** | 32.69 | 10.90 | 1.09 | **43.13×** | **`195.38`** | 124.90 | 41.93 | 3.53 | **55.32×** |
+| 32 MiB | **`30.12`** | 16.57 | 9.94 | 1.14 | **26.39×** | **`78.10`** | 63.04 | 32.92 | 3.88 | **20.11×** |
+| 64 MiB | 12.87 | **`15.80`** | 9.84 | 1.14 | **11.30×** | 50.04 | **`51.73`** | 36.91 | 4.37 | **11.46×** |
+| 128 MiB | **`20.21`** | 14.92 | 9.60 | 1.10 | **18.29×** | **`62.56`** | 55.49 | 36.11 | 4.06 | **15.40×** |
+| 512 MiB | **`20.61`** | 16.04 | 9.66 | 1.14 | **18.11×** | **`64.08`** | 53.45 | 37.09 | 4.34 | **14.78×** |
+| 1024 MiB | **`20.44`** | 10.69 | 9.50 | 1.14 | **17.96×** | **`64.56`** | 39.93 | 36.49 | 4.39 | **14.70×** |
+
+**核心结论**
+- **单特征码吞吐**：
+  - **x64**：`yara/ac` 纯自动机核心受逐字节状态转移依赖链限制，1T 稳定在 **~1.64 GiB/s（wildcard）/ ~0.83–1.40 GiB/s（exact）**（去掉业务层后已比完整 `yr_scanner_scan_mem` 的 ~1.23 GiB/s 快约 33%）。`libhit/auto`（AVX2）在 L3 内（4–16 MiB）快 **32.6×–56.9×**，在 DRAM 区（64–1024 MiB）快 **12.9×–21.9×**。
+  - **x86**：`yara/ac` 1T 约 **0.81–1.16 GiB/s**，`libhit/auto`（AVX2）在 L3 内快 **37.8×–59.3×**（4T 最高 **61.0×**），在 DRAM 区快 **17.9×–26.5×**。
+  - **预建 2-gram 位图索引（`bitmap/tile`）**：x64 上 4–1024 MiB 等效吞吐量达 **4.38–58.90 TiB/s（1T）/ 14.70–219.45 TiB/s（4T）**，相对 `yara/ac` 快 **数千至数万倍**。
+- **适用边界说明**：YARA Aho-Corasick 自动机的优势在于**多规则并发扫描**（同时扫描成百上千条特征码时吞吐几乎不随规则数线性下降）；单特征码扫描场景下则远不及 SIMD 方案 `libhit` 与预建位图索引。
+
+<details>
+<summary>展开查看本次（2026-12-31）x64 & x86 完整汇总输出</summary>
+
+```text
+=== x64 Summary [wildcard] Throughput ===
+libhit/auto       1T |  55.93GiB/s   54.69GiB/s   53.80GiB/s   37.11GiB/s   23.31GiB/s   21.80GiB/s   21.49GiB/s   22.14GiB/s
+libhat/auto       1T |  49.39GiB/s   49.49GiB/s   37.68GiB/s   19.67GiB/s   17.10GiB/s   16.30GiB/s   16.23GiB/s   16.39GiB/s
+yara/ac           1T |   1.67GiB/s    1.63GiB/s    1.65GiB/s    1.64GiB/s    1.67GiB/s    1.64GiB/s    1.67GiB/s    1.64GiB/s
+bitmap/tile       1T |   6.51TiB/s*  12.62TiB/s*  22.15TiB/s*  34.73TiB/s*  47.68TiB/s*  58.90TiB/s*  54.46TiB/s*  46.77TiB/s*
+bitmap/word       1T |   5.48TiB/s   11.67TiB/s   16.64TiB/s   28.37TiB/s   16.25TiB/s   11.67TiB/s    6.90TiB/s    6.33TiB/s
+libhit/auto       4T | 194.99GiB/s  212.50GiB/s  212.19GiB/s   94.67GiB/s   65.18GiB/s   61.43GiB/s   59.75GiB/s   64.16GiB/s
+libhat/auto       4T | 189.12GiB/s  182.24GiB/s  132.09GiB/s   59.36GiB/s   52.93GiB/s   53.61GiB/s   50.37GiB/s   53.96GiB/s
+yara/ac           4T |   6.29GiB/s    6.46GiB/s    6.36GiB/s    6.40GiB/s    5.86GiB/s    6.21GiB/s    6.14GiB/s    6.05GiB/s
+bitmap/tile       4T |  26.00TiB/s*  46.88TiB/s*  71.72TiB/s* 131.38TiB/s* 183.41TiB/s* 219.45TiB/s* 215.24TiB/s* 162.90TiB/s*
+bitmap/word       4T |  20.90TiB/s   37.88TiB/s   64.55TiB/s   98.76TiB/s   57.64TiB/s   42.55TiB/s   24.07TiB/s   25.75TiB/s
+
+=== x64 Summary [exact] Throughput ===
+libhit/auto       1T |  56.24GiB/s   56.00GiB/s   51.41GiB/s   23.77GiB/s   18.13GiB/s   18.17GiB/s   17.93GiB/s   19.90GiB/s
+libhat/auto       1T |  50.33GiB/s   49.39GiB/s   36.93GiB/s   17.98GiB/s   16.01GiB/s   14.53GiB/s   11.52GiB/s   15.51GiB/s
+yara/ac           1T |   1.40GiB/s    1.36GiB/s    0.90GiB/s    1.24GiB/s    0.83GiB/s    1.17GiB/s    1.32GiB/s    0.98GiB/s
+bitmap/tile       1T |   4.38TiB/s    8.15TiB/s   16.56TiB/s*  28.14TiB/s*  30.69TiB/s*  40.08TiB/s*  54.27TiB/s*  38.08TiB/s*
+bitmap/word       1T |   5.14TiB/s*   8.81TiB/s*  11.95TiB/s   18.52TiB/s   15.88TiB/s   10.90TiB/s    5.72TiB/s    5.21TiB/s
+libhit/auto       4T | 207.22GiB/s  211.86GiB/s  209.73GiB/s   70.12GiB/s   60.39GiB/s   59.51GiB/s   57.87GiB/s   56.48GiB/s
+libhat/auto       4T | 171.94GiB/s  189.19GiB/s  131.79GiB/s   59.12GiB/s   52.73GiB/s   52.39GiB/s   52.03GiB/s   54.50GiB/s
+yara/ac           4T |   5.11GiB/s    4.34GiB/s    3.39GiB/s    4.07GiB/s    3.71GiB/s    4.12GiB/s    3.75GiB/s    4.15GiB/s
+bitmap/tile       4T |  14.70TiB/s   30.76TiB/s*  55.74TiB/s*  89.05TiB/s* 116.14TiB/s* 169.12TiB/s* 215.40TiB/s* 158.17TiB/s*
+bitmap/word       4T |  18.22TiB/s*  30.39TiB/s   45.65TiB/s   73.63TiB/s   73.31TiB/s   36.28TiB/s   23.45TiB/s   21.70TiB/s
+
+=== x86 Summary [wildcard] Throughput ===
+libhit/auto       1T |  50.51GiB/s*  51.95GiB/s*  49.02GiB/s*  34.25GiB/s*  22.38GiB/s*  20.46GiB/s*  20.33GiB/s*  20.44GiB/s*
+libhat/auto       1T |  43.33GiB/s   42.13GiB/s   22.96GiB/s   15.75GiB/s   13.09GiB/s   14.29GiB/s   14.16GiB/s   13.84GiB/s
+std_search        1T |   1.22GiB/s    1.15GiB/s    1.04GiB/s    1.14GiB/s    1.17GiB/s    1.19GiB/s    1.10GiB/s    1.05GiB/s
+yara/ac           1T |   0.97GiB/s    0.88GiB/s    0.83GiB/s    1.02GiB/s    0.84GiB/s    0.81GiB/s    1.01GiB/s    0.92GiB/s
+libhit/auto       4T | 194.73GiB/s* 198.70GiB/s* 193.75GiB/s*  82.47GiB/s*  61.71GiB/s*  63.17GiB/s*  64.02GiB/s*  62.03GiB/s*
+libhat/auto       4T | 155.42GiB/s  141.97GiB/s   60.87GiB/s   49.97GiB/s   48.58GiB/s   48.28GiB/s   47.75GiB/s   47.52GiB/s
+std_search        4T |   4.17GiB/s    4.44GiB/s    4.33GiB/s    4.63GiB/s    4.29GiB/s    3.24GiB/s    3.38GiB/s    3.50GiB/s
+yara/ac           4T |   3.70GiB/s    3.57GiB/s    3.18GiB/s    3.65GiB/s    3.08GiB/s    3.44GiB/s    3.24GiB/s    2.99GiB/s
+
+=== x86 Summary [exact] Throughput ===
+libhit/auto       1T |  50.50GiB/s*  42.53GiB/s*  47.20GiB/s*  30.12GiB/s*  12.87GiB/s   20.21GiB/s*  20.61GiB/s*  20.44GiB/s*
+libhat/auto       1T |  44.25GiB/s   41.90GiB/s   32.69GiB/s   16.57GiB/s   15.80GiB/s*  14.92GiB/s   16.04GiB/s   10.69GiB/s
+std_search        1T |   7.96GiB/s   11.02GiB/s   10.90GiB/s    9.94GiB/s    9.84GiB/s    9.60GiB/s    9.66GiB/s    9.50GiB/s
+yara/ac           1T |   1.16GiB/s    1.13GiB/s    1.09GiB/s    1.14GiB/s    1.14GiB/s    1.10GiB/s    1.14GiB/s    1.14GiB/s
+libhit/auto       4T | 170.13GiB/s* 175.97GiB/s* 195.38GiB/s*  78.10GiB/s*  50.04GiB/s   62.56GiB/s*  64.08GiB/s*  64.56GiB/s*
+libhat/auto       4T | 168.07GiB/s  167.52GiB/s  124.90GiB/s   63.04GiB/s   51.73GiB/s*  55.49GiB/s   53.45GiB/s   39.93GiB/s
+std_search        4T |  36.24GiB/s   44.56GiB/s   41.93GiB/s   32.92GiB/s   36.91GiB/s   36.11GiB/s   37.09GiB/s   36.49GiB/s
+yara/ac           4T |   4.33GiB/s    3.31GiB/s    3.53GiB/s    3.88GiB/s    4.37GiB/s    4.06GiB/s    4.34GiB/s    4.39GiB/s
+```
+
+</details>
+
+---
+
+## 七、构建与运行
 
 ### 方式一：通过仓库根 CMake 可选启用（默认关闭）
 
@@ -1092,6 +1211,7 @@ libhit_compare_benchmark.exe --benchmark_filter="MiB:(64|1024)/"
 # 在支持 AVX-512F + AVX-512BW 的 CPU 上启用 AVX-512 用例
 cmake -S benchmark -B benchmark/build -A x64 -DLIBHIT_BENCHMARK_AVX512=ON
 
-# 离线构建指定本地 libhat 目录
-cmake -S benchmark -B benchmark/build -A x64 -DLIBHAT_SOURCE_DIR=<path>
+# 离线构建指定本地 libhat / yara 目录，或关闭 yara 核心对比
+cmake -S benchmark -B benchmark/build -A x64 -DLIBHAT_SOURCE_DIR=<path> -DLIBYARA_SOURCE_DIR=<path>
+cmake -S benchmark -B benchmark/build -A x64 -DLIBHIT_BENCHMARK_YARA=OFF
 ```

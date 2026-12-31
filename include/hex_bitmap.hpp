@@ -85,6 +85,40 @@
 #   define HEXBITMAP_FORMAT_VERSION HEXBITMAP_MAKE_VERSION(1, 0, 0)
 #endif
 
+// Shared bitmap geometry & offset macros.
+#ifndef HEXBITMAP_PAGES_TO_WORDS
+#   define HEXBITMAP_PAGES_TO_WORDS(pages) \
+        (((static_cast<std::uint64_t>(pages)) + 63ULL) >> 6)
+#endif
+#ifndef HEXBITMAP_SIZE_TO_PAGES
+#   define HEXBITMAP_SIZE_TO_PAGES(size, shift) \
+        (((static_cast<std::uint64_t>(size) - 1ULL) >> (shift)) + 1ULL)
+#endif
+#ifndef HEXBITMAP_PAGES_TO_CHUNKS
+#   define HEXBITMAP_PAGES_TO_CHUNKS(pages) \
+        (((pages) + details::chunk_pages - 1) / details::chunk_pages)
+#endif
+#ifndef HEXBITMAP_PAGE_SIZE
+#   define HEXBITMAP_PAGE_SIZE(shift) \
+        (std::size_t{ 1 } << (shift))
+#endif
+#ifndef HEXBITMAP_PAGES_TO_BYTES
+#   define HEXBITMAP_PAGES_TO_BYTES(pages, shift) \
+        (static_cast<std::uint64_t>(pages) << (shift))
+#endif
+#ifndef HEXBITMAP_WORD_BYTES
+#   define HEXBITMAP_WORD_BYTES(shift) \
+        (std::size_t{ 64 } << (shift))
+#endif
+#ifndef HEXBITMAP_HEADER_AND_COUNTS
+#   define HEXBITMAP_HEADER_AND_COUNTS \
+        (sizeof(details::file_header) + details::counts_bytes)
+#endif
+#ifndef HEXBITMAP_WORD_BLOCK_OFFSET
+#   define HEXBITMAP_WORD_BLOCK_OFFSET(payload_off, w) \
+        ((payload_off) + static_cast<std::uint64_t>(w) * details::word_stride_bytes)
+#endif
+
 enum class bitmap_layout
 {
     by_tile,
@@ -225,7 +259,7 @@ namespace details
             return false;
 
         return hdr.directory_offset == sizeof(file_header) &&
-            hdr.payload_offset == sizeof(file_header) + counts_bytes;
+            hdr.payload_offset == HEXBITMAP_HEADER_AND_COUNTS;
     }
 
     // Validates a raw index buffer (e.g. from mmap or heap memory) and populates
@@ -233,7 +267,7 @@ namespace details
     inline bool bind_index_view(const std::uint8_t* base, std::size_t total_size,
                                 bitmap_gram_view& out) noexcept
     {
-        if (!base || total_size < sizeof(file_header) + counts_bytes)
+        if (!base || total_size < HEXBITMAP_HEADER_AND_COUNTS)
             return false;
 
         file_header hdr{};
@@ -243,11 +277,11 @@ namespace details
 
         // Ensure num_pages matches data_size and page_shift (overflow-safe because
         // valid_header guarantees data_size >= 2 and page_shift in [10, 16]).
-        std::uint64_t expected_pages = ((hdr.data_size - 1ULL) >> hdr.page_shift) + 1ULL;
+        std::uint64_t expected_pages = HEXBITMAP_SIZE_TO_PAGES(hdr.data_size, hdr.page_shift);
         if (hdr.num_pages != expected_pages)
             return false;
 
-        std::uint64_t total_words = (hdr.num_pages + 63ULL) >> 6;
+        std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(hdr.num_pages);
         const std::uint64_t word_bytes = (hdr.flags & flag_block_header)
             ? static_cast<std::uint64_t>(word_stride_bytes)
             : static_cast<std::uint64_t>(word_payload_bytes);
@@ -464,7 +498,7 @@ namespace details
             if (page >= num_pages)
                 break;
 
-            std::size_t lo = page << page_shift;
+            std::size_t lo = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(page, page_shift));
             std::size_t beg = (lo > anchor_off) ? (lo - anchor_off) : 0;
             // Overflow-safe clamp to `range_size` for patterns ending past the buffer.
             std::size_t end_off = (lo < range_size && span_tail < range_size - lo)
@@ -544,7 +578,7 @@ namespace details
         byte_pair anchor = grams[anchor_idx];
         std::size_t range_size = static_cast<std::size_t>(end - start);
         std::size_t page_shift = bitmap.page_shift;
-        std::size_t page_size = std::size_t{ 1 } << page_shift;
+        std::size_t page_size = HEXBITMAP_PAGE_SIZE(page_shift);
         std::size_t num_pages = static_cast<std::size_t>(bitmap.num_pages);
         std::size_t span_tail = page_size + (pattern.size() - anchor.off - 1);
 

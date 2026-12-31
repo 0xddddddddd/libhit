@@ -22,6 +22,9 @@
     <ClInclude Include="..\..\include\hex_bitmap_builder.hpp">
       <Filter>include</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\include\hex_bitmap_file.hpp">
+      <Filter>include</Filter>
+    </ClInclude>
     <ClInclude Include="..\..\include\hex_bitmap_utils.hpp">
       <Filter>include</Filter>
     </ClInclude>

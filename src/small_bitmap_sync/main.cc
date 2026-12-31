@@ -10,7 +10,7 @@
 #include <string>
 #include <vector>
 
-#include <hex_bitmap_builder.hpp>
+#include <hex_bitmap_file.hpp>
 #include <hex_bitmap_mmap.hpp>
 
 namespace
@@ -35,7 +35,7 @@ namespace
                              std::size_t page_size)
     {
         const auto ref_path = std::filesystem::temp_directory_path() / "libhit_small_bitmap_sync_ref.hit";
-        const bool built = bitmap_compiler::build_to_file(
+        const bool built = bitmap_file::build_to_file(
             target_data, ref_path, page_size, simd_mode::auto_select, bitmap_layout::by_word);
 
         bitmap_mmap synced{}, fresh{};
@@ -135,7 +135,7 @@ int main()
     }
 
     auto t0 = steady_clock::now();
-    const bool built = bitmap_compiler::build_to_file(
+    const bool built = bitmap_file::build_to_file(
         buf, bitmap_path, page_size, simd_mode::auto_select, bitmap_layout::by_word);
     auto t1 = steady_clock::now();
     if (!built || !query_hit_offset(bitmap_path, buf, pat_wildcard, found_hit) || found_hit != expected_hit) {
@@ -146,7 +146,7 @@ int main()
 
     // 1. Unchanged target file: hash check skips rewriting every word block.
     t0 = steady_clock::now();
-    const bool sync_same = bitmap_compiler::sync_file(bitmap_path, target_path);
+    const bool sync_same = bitmap_file::sync_file(bitmap_path, target_path);
     t1 = steady_clock::now();
     if (!sync_same || !matches_fresh_build(bitmap_path, buf, page_size) ||
         !query_hit_offset(bitmap_path, buf, pat_wildcard, found_hit) || found_hit != expected_hit) {
@@ -165,7 +165,7 @@ int main()
     }
 
     t0 = steady_clock::now();
-    const bool sync_patch = bitmap_compiler::sync_file(bitmap_path, target_path);
+    const bool sync_patch = bitmap_file::sync_file(bitmap_path, target_path);
     t1 = steady_clock::now();
     if (!sync_patch || !matches_fresh_build(bitmap_path, buf, page_size) ||
         !query_hit_offset(bitmap_path, buf, pat_wildcard, found_hit) || found_hit != expected_hit) {
@@ -186,7 +186,7 @@ int main()
     }
 
     t0 = steady_clock::now();
-    const bool sync_grow = bitmap_compiler::sync_file(bitmap_path, target_path);
+    const bool sync_grow = bitmap_file::sync_file(bitmap_path, target_path);
     t1 = steady_clock::now();
     if (!sync_grow || !matches_fresh_build(bitmap_path, buf, page_size) ||
         !query_hit_offset(bitmap_path, buf, pat_wildcard, found_hit) || found_hit != expected_hit) {
@@ -205,7 +205,7 @@ int main()
     }
 
     t0 = steady_clock::now();
-    const bool sync_shrink = bitmap_compiler::sync_file(bitmap_path, target_path);
+    const bool sync_shrink = bitmap_file::sync_file(bitmap_path, target_path);
     t1 = steady_clock::now();
     if (!sync_shrink || !matches_fresh_build(bitmap_path, buf, page_size) ||
         !query_hit_offset(bitmap_path, buf, pat_wildcard, found_hit) || found_hit != expected_hit) {

@@ -24,6 +24,7 @@
   <ItemGroup>
     <ClInclude Include="..\..\include\hex_bitmap.hpp" />
     <ClInclude Include="..\..\include\hex_bitmap_builder.hpp" />
+    <ClInclude Include="..\..\include\hex_bitmap_file.hpp" />
     <ClInclude Include="..\..\include\hex_bitmap_utils.hpp" />
     <ClInclude Include="..\..\include\hex_match.hpp" />
     <ClInclude Include="..\..\include\hex_bitmap_mmap.hpp" />

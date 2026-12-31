@@ -1,4 +1,4 @@
-#include <hex_bitmap_builder.hpp>
+#include <hex_bitmap_file.hpp>
 #include <hex_bitmap_mmap.hpp>
 
 #include <array>
@@ -316,7 +316,7 @@ int main()
               "radix_builder::build(existing_idx) reuses owned buffer accurately");
 
         const auto rad_path = std::filesystem::temp_directory_path() / "libhit_hex_index_radix.hit";
-        check(bitmap_compiler::build_to_file(buf, rad_path, 4096),
+        check(bitmap_file::build_to_file(buf, rad_path, 4096),
               "radix_builder::build_to_file() succeeds");
         bitmap_mmap rad_mm{};
         check(mmap_open(rad_mm, rad_path) &&
@@ -425,7 +425,7 @@ int main()
               "word_layout scalar matches auto_select bit-for-bit");
 
         const auto wm_path = std::filesystem::temp_directory_path() / "libhit_hex_index_wm.hit";
-        check(bitmap_compiler::build_to_file(buf, wm_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
+        check(bitmap_file::build_to_file(buf, wm_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
               "word_layout build_to_file() succeeds");
         bitmap_mmap wm_mm{};
         check(mmap_open(wm_mm, wm_path) &&
@@ -702,7 +702,7 @@ int main()
         const auto files_match_fresh = [&](const std::filesystem::path& synced_path,
                                            const std::vector<std::uint8_t>& cur_data) -> bool {
             const auto ref_path = std::filesystem::temp_directory_path() / "libhit_sync_ref.hit";
-            const bool built = bitmap_compiler::build_to_file(
+            const bool built = bitmap_file::build_to_file(
                 cur_data, ref_path, 4096, simd_mode::auto_select, bitmap_layout::by_word);
             bitmap_mmap a{}, b{};
             const bool ok = built && mmap_open(a, synced_path) && mmap_open(b, ref_path) &&
@@ -742,18 +742,18 @@ int main()
         // 16b. Disk sync_to_file(): unchanged, in-place, tail append (same & new word), middle insert, truncate
         const auto sync_path = std::filesystem::temp_directory_path() / "libhit_sync_test.hit";
         std::vector<std::uint8_t> fbuf = buf;
-        check(bitmap_compiler::build_to_file(fbuf, sync_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
+        check(bitmap_file::build_to_file(fbuf, sync_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
               "sync_to_file() initial build_to_file succeeds");
 
         // Unchanged
-        check(bitmap_compiler::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
+        check(bitmap_file::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
               "sync_to_file() unchanged matches fresh build bit-for-bit");
 
         // In-place + cross-word boundary edit
         fbuf[64 * 4096] ^= 0x5Au;
         fbuf[128 * 4096 + 4095] = 0xDEu;
         fbuf[129 * 4096 + 0] = 0xADu;
-        check(bitmap_compiler::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
+        check(bitmap_file::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
               "sync_to_file() in-place & cross-word edit matches fresh build bit-for-bit");
 
         // Tail append crossing into a new word (256 pages -> 270 pages = 5 words)
@@ -761,18 +761,18 @@ int main()
         fbuf.resize(old_len + 14 * 4096 + 77, 0xCCu);
         fbuf[old_len - 1] = 0xBEu;
         fbuf[old_len] = 0xEFu;
-        check(bitmap_compiler::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
+        check(bitmap_file::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
               "sync_to_file() cross-word tail append matches fresh build bit-for-bit");
 
         // Middle insert (non-page-aligned shift!)
         const std::vector<std::uint8_t> ins(333, 0x77u);
         fbuf.insert(fbuf.begin() + (70 * 4096 + 19), ins.begin(), ins.end());
-        check(bitmap_compiler::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
+        check(bitmap_file::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
               "sync_to_file() middle insert matches fresh build bit-for-bit");
 
         // Truncate down to 1.5 words (96 pages -> 2 words)
         fbuf.resize(96 * 4096 + 500);
-        check(bitmap_compiler::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
+        check(bitmap_file::sync_to_file(fbuf, sync_path) && files_match_fresh(sync_path, fbuf),
               "sync_to_file() truncate (with file shrink) matches fresh build bit-for-bit");
 
         std::error_code sync_ec;
@@ -789,11 +789,11 @@ int main()
 
         std::vector<std::uint8_t> df = buf;
         check(write_data_file(df) &&
-              bitmap_compiler::build_to_file(df, sync_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
+              bitmap_file::build_to_file(df, sync_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
               "sync_file() initial setup succeeds");
 
         // Unchanged
-        check(bitmap_compiler::sync_file(sync_path, data_path) && files_match_fresh(sync_path, df),
+        check(bitmap_file::sync_file(sync_path, data_path) && files_match_fresh(sync_path, df),
               "sync_file() unchanged matches fresh build bit-for-bit");
 
         // Cross-word edit + tail append
@@ -803,24 +803,24 @@ int main()
         df[df_old - 1] = 0x12u;
         df[df_old] = 0x34u;
         check(write_data_file(df) &&
-              bitmap_compiler::sync_file(sync_path, data_path) &&
+              bitmap_file::sync_file(sync_path, data_path) &&
               files_match_fresh(sync_path, df),
               "sync_file() cross-word edit & tail append matches fresh build bit-for-bit");
 
         // Truncate + missing / tiny target_path guards
         df.resize(65 * 4096 + 17);
         check(write_data_file(df) &&
-              bitmap_compiler::sync_file(sync_path, data_path) &&
+              bitmap_file::sync_file(sync_path, data_path) &&
               files_match_fresh(sync_path, df),
               "sync_file() truncate matches fresh build bit-for-bit");
 
         const auto missing_path = std::filesystem::temp_directory_path() / "libhit_sync_missing.bin";
         std::filesystem::remove(missing_path, sync_ec);
-        check(!bitmap_compiler::sync_file(sync_path, missing_path),
+        check(!bitmap_file::sync_file(sync_path, missing_path),
               "sync_file() rejects missing target_path");
 
         check(write_data_file(std::vector<std::uint8_t>{ 0x42u }) &&
-              !bitmap_compiler::sync_file(sync_path, data_path),
+              !bitmap_file::sync_file(sync_path, data_path),
               "sync_file() rejects < 2 byte target_path");
 
         std::filesystem::remove(sync_path, sync_ec);

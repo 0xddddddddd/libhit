@@ -63,7 +63,7 @@ inline std::size_t bitmap_data_size(const bitmap_gram_view& bitmap) noexcept
 
 inline std::size_t bitmap_page_size(const bitmap_gram_view& bitmap) noexcept
 {
-    return bitmap.page_shift ? (std::size_t{ 1 } << bitmap.page_shift) : 0;
+    return bitmap.page_shift ? HEXBITMAP_PAGE_SIZE(bitmap.page_shift) : 0;
 }
 
 inline std::size_t bitmap_num_pages(const bitmap_gram_view& bitmap) noexcept

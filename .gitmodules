@@ -6,3 +6,7 @@
 	path = third-party/yara
 	url = https://github.com/VirusTotal/yara.git
 	version = v4.6.0
+[submodule "third-party/libhat"]
+	path = third-party/libhat
+	url = https://github.com/BasedInc/libhat.git
+	version = v0.11.1

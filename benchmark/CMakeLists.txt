@@ -9,17 +9,17 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(LIBHIT_BENCHMARK_MARCH_NATIVE "Enable -march=native on non-MSVC compilers" ON)
 option(LIBHIT_BENCHMARK_AVX512 "Enable AVX-512 benchmarks" OFF)
 option(LIBHIT_BENCHMARK_YARA "Enable libyara core algorithm benchmark" ON)
-option(LIBHIT_FETCH_YARA "Fetch VirusTotal/yara v4.6.0 if local checkout is missing" ON)
-option(LIBHIT_FETCH_LIBHAT "Fetch BasedInc/libhat if local checkout is missing" ON)
+option(LIBHIT_FETCH_LIBHAT "Fetch BasedInc/libhat v0.11.1 if missing" ON)
+option(LIBHIT_FETCH_YARA "Fetch VirusTotal/yara v4.6.0 if missing" ON)
 
 set(LIBHIT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../include"
     CACHE PATH "Path to libhit include directory")
 set(LIBHIT_BENCHMARK_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/benchmark"
     CACHE PATH "Path to local Google Benchmark source directory")
 set(LIBHAT_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/libhat"
-    CACHE PATH "Optional local BasedInc/libhat source directory")
+    CACHE PATH "Path to local BasedInc/libhat source directory")
 set(LIBYARA_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../third-party/yara"
-    CACHE PATH "Optional local VirusTotal/yara source directory")
+    CACHE PATH "Path to local VirusTotal/yara source directory")
 
 # 1. libhit (header-only)
 if(NOT TARGET libhit)
@@ -30,7 +30,7 @@ if(NOT TARGET libhit)
     endif()
 endif()
 
-# 2. Google Benchmark (from D:\code\libhit\third-party\benchmark)
+# 2. Google Benchmark (submodule: third-party/benchmark)
 if(NOT TARGET benchmark::benchmark)
     if(NOT EXISTS "${LIBHIT_BENCHMARK_SOURCE_DIR}/CMakeLists.txt")
         message(FATAL_ERROR
@@ -47,30 +47,32 @@ if(NOT TARGET benchmark::benchmark)
         EXCLUDE_FROM_ALL)
 endif()
 
-# 3. BasedInc/libhat
+# 3. BasedInc/libhat (submodule: third-party/libhat)
 if(NOT TARGET libhat::libhat)
     set(LIBHAT_TESTING OFF CACHE BOOL "" FORCE)
     set(LIBHAT_EXAMPLES OFF CACHE BOOL "" FORCE)
     set(LIBHAT_INSTALL_TARGET OFF CACHE BOOL "" FORCE)
     set(LIBHAT_WARNINGS_AS_ERRORS OFF CACHE BOOL "" FORCE)
 
-    if(EXISTS "${LIBHAT_SOURCE_DIR}/CMakeLists.txt")
-        add_subdirectory("${LIBHAT_SOURCE_DIR}"
-            "${CMAKE_CURRENT_BINARY_DIR}/third-party/libhat"
-            EXCLUDE_FROM_ALL)
-    else()
+    if(NOT EXISTS "${LIBHAT_SOURCE_DIR}/CMakeLists.txt")
         if(NOT LIBHIT_FETCH_LIBHAT)
             message(FATAL_ERROR
-                "libhat not found at '${LIBHAT_SOURCE_DIR}'. "
-                "Enable LIBHIT_FETCH_LIBHAT or set LIBHAT_SOURCE_DIR.")
+                "libhat is missing at '${LIBHAT_SOURCE_DIR}'. "
+                "Initialize submodule third-party/libhat, enable LIBHIT_FETCH_LIBHAT, "
+                "or set LIBHAT_SOURCE_DIR.")
         endif()
         include(FetchContent)
         FetchContent_Declare(libhat
             GIT_REPOSITORY https://github.com/BasedInc/libhat.git
             GIT_TAG v0.11.1
             GIT_SHALLOW TRUE
+            SOURCE_DIR "${LIBHAT_SOURCE_DIR}"
         )
         FetchContent_MakeAvailable(libhat)
+    else()
+        add_subdirectory("${LIBHAT_SOURCE_DIR}"
+            "${CMAKE_CURRENT_BINARY_DIR}/third-party/libhat"
+            EXCLUDE_FROM_ALL)
     endif()
 
     if(TARGET libhat)
@@ -85,13 +87,14 @@ target_link_libraries(libhit_compare_benchmark PRIVATE
     benchmark::benchmark
 )
 
-# 4. VirusTotal/yara core algorithm only (no compiler/rules/exec/modules/scanner business layer)
+# 4. VirusTotal/yara core algorithm only (submodule: third-party/yara; no business layer)
 if(LIBHIT_BENCHMARK_YARA)
     if(NOT EXISTS "${LIBYARA_SOURCE_DIR}/libyara/ahocorasick.c")
         if(NOT LIBHIT_FETCH_YARA)
             message(FATAL_ERROR
                 "yara is missing at '${LIBYARA_SOURCE_DIR}'. "
-                "Enable LIBHIT_FETCH_YARA or provide the source directory.")
+                "Initialize submodule third-party/yara, enable LIBHIT_FETCH_YARA, "
+                "or set LIBYARA_SOURCE_DIR.")
         endif()
         include(FetchContent)
         FetchContent_Declare(yara

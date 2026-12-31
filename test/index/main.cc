@@ -403,8 +403,10 @@ int main()
         const bitmap_gram_view wm_view = bitmap_view(wm);
         check(!bitmap_empty(wm_view) && bitmap_is_word_major(wm_view) && !bitmap_is_tile_major(wm_view) &&
               bitmap_layout_of(wm_view) == bitmap_layout::by_word &&
-              bitmap_bytes(wm_view) == bitmap_bytes(idx_view),
-              "layout engine switches to word_layout cleanly");
+              (wm_view.flags & details::flag_block_header) != 0u &&
+              bitmap_bytes(wm_view) == bitmap_compiler::required_bytes(buf.size(), 4096, bitmap_layout::by_word) &&
+              bitmap_bytes(wm_view) == bitmap_bytes(idx_view) + wm_view.total_words * details::word_header_bytes,
+              "layout engine switches to word_layout cleanly with per-word metadata headers");
 
         const auto* h_tm = search_bitmap(idx_view, buf, pat_wildcard, 1);
         const auto* h_wm = search_bitmap<word_layout>(wm_view, buf, pat_wildcard, 1);
@@ -438,11 +440,58 @@ int main()
             for (std::size_t k = 0; k < details::buckets && counts_ok; ++k) {
                 std::size_t manual = 0;
                 for (std::size_t w = 0; w < wm_view.total_words; ++w)
-                    manual += static_cast<std::size_t>(std::popcount(wm_view.words[w * details::buckets + k]));
+                    manual += static_cast<std::size_t>(std::popcount(
+                        details::layout_traits<word_layout>::read_word(wm_view, static_cast<std::uint16_t>(k), w)));
                 counts_ok = (idx_view.counts[k] == manual);
             }
         }
         check(counts_ok, "cardinality table exact across all 65536 keys (tile_layout == word_layout == popcount)");
+
+        // Verify per-word metadata headers (data_offset, data_size, page_count, cross-boundary hash)
+        bool hdrs_ok = (wm_view.total_words == 4);
+        std::uint64_t saved_word0_hash = 0;
+        for (std::size_t w = 0; w < wm_view.total_words && hdrs_ok; ++w) {
+            details::word_block_header bh{};
+            std::memcpy(&bh, wm_view.words + w * details::word_stride_u64, sizeof(bh));
+            const std::size_t expect_off = w * 64 * 4096;
+            const std::size_t expect_sz = std::min<std::size_t>(64 * 4096, buf.size() - expect_off);
+            hdrs_ok = (bh.data_offset == expect_off &&
+                       bh.data_size == expect_sz &&
+                       bh.page_count == 64 &&
+                       bh.hash != 0);
+            if (w == 0)
+                saved_word0_hash = bh.hash;
+        }
+        // Flipping byte 0 of word 1 must invalidate word 0's hash (cross-page boundary coverage)
+        std::vector<std::uint8_t> mod_buf = buf;
+        mod_buf[64 * 4096] ^= 0xFFu;
+        const bitmap_gram wm_mod = bitmap_compiler::build(mod_buf, 4096, simd_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram_view wm_mod_view = bitmap_view(wm_mod);
+        details::word_block_header mod_bh0{};
+        std::memcpy(&mod_bh0, wm_mod_view.words, sizeof(mod_bh0));
+        check(hdrs_ok && mod_bh0.hash != saved_word0_hash,
+              "per-word metadata headers valid and hash covers +1 cross-word boundary byte");
+
+        // Verify backward compatibility with legacy headerless word_layout buffer
+        std::vector<std::uint8_t> legacy_buf(bitmap_bytes(idx_view));
+        std::memcpy(legacy_buf.data(), bitmap_raw_data(wm_view), sizeof(details::file_header) + details::counts_bytes);
+        details::file_header legacy_hdr{};
+        std::memcpy(&legacy_hdr, legacy_buf.data(), sizeof(legacy_hdr));
+        legacy_hdr.flags &= ~details::flag_block_header;
+        legacy_hdr.payload_bytes = wm_view.total_words * details::word_payload_bytes;
+        std::memcpy(legacy_buf.data(), &legacy_hdr, sizeof(legacy_hdr));
+        for (std::size_t w = 0; w < wm_view.total_words; ++w) {
+            std::memcpy(legacy_buf.data() + legacy_hdr.payload_offset + w * details::word_payload_bytes,
+                        wm_view.words + w * details::word_stride_u64 + details::word_hdr_u64,
+                        details::word_payload_bytes);
+        }
+        const bitmap_gram_view legacy_view = bitmap_view(legacy_buf.data(), legacy_buf.size());
+        check(!bitmap_empty(legacy_view) &&
+              (legacy_view.flags & details::flag_block_header) == 0u &&
+              search_bitmap<word_layout>(legacy_view, buf, pat_wildcard, 1) == buf.data() + pos_cross_1 &&
+              find_nth<word_layout>(legacy_view, buf, pat_wildcard, 2) == buf.data() + pos_cross_2 &&
+              find_nth<word_layout>(legacy_view, buf, pat_wildcard, 3) == buf.data() + pos_tail,
+              "legacy headerless word_layout remains backward-compatible");
 
         // Verify O(1) instant-miss fast-path when a 2-gram has cardinality 0
         std::vector<std::uint8_t> uniform_buf(16384, 0xAAu);

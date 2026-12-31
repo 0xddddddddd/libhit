@@ -151,10 +151,14 @@ namespace details
     // bitmap word never crosses a chunk boundary, so total words across all
     // chunks equals ceil(num_pages / 64). Each word stores 65536 uint64_t buckets
     // (512 KiB). Division check guards against uint64_t multiplication overflow.
-    static inline bool compute_total_payload(const build_input& ctx, std::uint64_t& total) noexcept
+    static inline bool compute_total_payload(const build_input& ctx,
+                                             std::uint64_t& total,
+                                             bitmap_layout layout = bitmap_layout::by_tile) noexcept
     {
         std::uint64_t total_words = (static_cast<std::uint64_t>(ctx.num_pages) + 63ULL) >> 6;
-        constexpr std::uint64_t kWordBytes = static_cast<std::uint64_t>(buckets) * sizeof(std::uint64_t);
+        const std::uint64_t kWordBytes = (layout == bitmap_layout::by_word)
+            ? static_cast<std::uint64_t>(details::word_stride_bytes)
+            : static_cast<std::uint64_t>(details::word_payload_bytes);
 
         if (total_words > details::offset_mask / kWordBytes)
             return false;
@@ -163,7 +167,9 @@ namespace details
         return true;
     }
 
-    static inline std::uint64_t required_bytes_u64(std::size_t data_size, std::size_t page_size) noexcept
+    static inline std::uint64_t required_bytes_u64(std::size_t data_size,
+                                                   std::size_t page_size,
+                                                   bitmap_layout layout = bitmap_layout::by_tile) noexcept
     {
         std::uint32_t pshift = details::page_size_to_shift(page_size);
 
@@ -188,10 +194,55 @@ namespace details
 
         std::uint64_t total_payload = 0;
 
-        if (!compute_total_payload(ctx, total_payload))
+        if (!compute_total_payload(ctx, total_payload, layout))
             return 0;
 
         return sizeof(details::file_header) + counts_bytes + total_payload;
+    }
+
+    // Fast zero-dependency 64-bit hash for per-word block metadata.
+    static inline std::uint64_t hash_block_64(const std::uint8_t* p, std::size_t n) noexcept
+    {
+        auto mix = [](std::uint64_t x) noexcept {
+            x ^= x >> 30;
+            x *= 0xbf58476d1ce4e5b9ULL;
+            x ^= x >> 27;
+            x *= 0x94d049bb133111ebULL;
+            x ^= x >> 31;
+            return x;
+        };
+
+        std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ static_cast<std::uint64_t>(n);
+        std::size_t i = 0;
+        for (; i + sizeof(std::uint64_t) <= n; i += sizeof(std::uint64_t)) {
+            std::uint64_t v = 0;
+            std::memcpy(&v, p + i, sizeof(v));
+            h = mix(h ^ v);
+        }
+        if (i < n) {
+            std::uint64_t tail = 0;
+            std::memcpy(&tail, p + i, n - i);
+            h = mix(h ^ tail);
+        }
+        return h;
+    }
+
+    static inline details::word_block_header make_word_block_header(const build_input& ctx,
+                                                                    std::size_t first_page) noexcept
+    {
+        const std::size_t page_count = std::min<std::size_t>(64, ctx.num_pages - first_page);
+        const std::size_t beg = first_page << ctx.page_shift;
+        const std::size_t raw_len = page_count << ctx.page_shift;
+        const std::size_t data_len = (beg < ctx.size) ? std::min(raw_len, ctx.size - beg) : 0;
+        // Include the +1 cross-page boundary byte so edits at the start of the next word invalidate this hash.
+        const std::size_t hash_len = (beg < ctx.size) ? std::min(raw_len + 1, ctx.size - beg) : 0;
+
+        details::word_block_header bh{};
+        bh.hash = hash_block_64(ctx.bytes + beg, hash_len);
+        bh.data_offset = static_cast<std::uint64_t>(beg);
+        bh.data_size = static_cast<std::uint32_t>(data_len);
+        bh.page_count = static_cast<std::uint32_t>(page_count);
+        return bh;
     }
 
     static inline details::file_header make_header(const build_input& ctx,
@@ -737,12 +788,16 @@ namespace details
             return true;
         }
 
-        // Direct stripe interface (layout_word_major)
-        std::uint64_t* acquire_stripe() noexcept { return cursor; }
-        bool use_nt_stream() const noexcept { return nt_stream; }
-        bool commit_stripe() noexcept
+        // Direct stripe interface (layout_word_major with per-word block header)
+        std::uint64_t* acquire_word_payload(const details::word_block_header& bh) noexcept
         {
-            cursor += buckets;
+            std::memcpy(cursor, &bh, sizeof(bh));
+            return cursor + details::word_hdr_u64;
+        }
+        bool use_nt_stream() const noexcept { return nt_stream; }
+        bool commit_word_with_header() noexcept
+        {
+            cursor += details::word_stride_u64;
             return true;
         }
 
@@ -796,13 +851,19 @@ namespace details
             return static_cast<bool>(ofs);
         }
 
-        // Direct stripe interface (layout_word_major)
-        std::uint64_t* acquire_stripe() noexcept { return buf; }
+        // Direct stripe interface (layout_word_major with per-word block header)
+        std::uint64_t* acquire_word_payload(const details::word_block_header& bh)
+        {
+            ofs.write(reinterpret_cast<const char*>(&bh), sizeof(bh));
+            return buf;
+        }
         bool use_nt_stream() const noexcept { return false; }
-        bool commit_stripe()
+        bool commit_word_with_header()
         {
             constexpr std::streamsize kStripeBytes =
-                static_cast<std::streamsize>(buckets * sizeof(std::uint64_t));
+                static_cast<std::streamsize>(details::word_payload_bytes);
+            if (!ofs)
+                return false;
             ofs.write(reinterpret_cast<const char*>(buf), kStripeBytes);
             return static_cast<bool>(ofs);
         }
@@ -882,7 +943,7 @@ namespace details
         {
             auto hdr = make_header(
                 ctx, total_payload,
-                details::flag_dense_bitmap | details::flag_word_major);
+                details::flag_dense_bitmap | details::flag_word_major | details::flag_block_header);
 
             if (!sink.write_header(hdr))
                 return false;
@@ -893,11 +954,12 @@ namespace details
             bool nt_stream = sink.use_nt_stream();
 
             for (std::size_t first_page = 0; first_page < ctx.num_pages; first_page += 64) {
+                const auto bh = make_word_block_header(ctx, first_page);
                 scan_64_pages<T>(ctx, first_page, s8);
                 accumulate_counts_s8(s8, counts);
-                stream_store_traits<T>::pack_to_u64(s8, sink.acquire_stripe(), nt_stream);
+                stream_store_traits<T>::pack_to_u64(s8, sink.acquire_word_payload(bh), nt_stream);
 
-                if (!sink.commit_stripe())
+                if (!sink.commit_word_with_header())
                     return false;
             }
 
@@ -1003,7 +1065,7 @@ namespace details
 
         std::uint64_t total_payload = 0;
 
-        if (!compute_total_payload(ctx, total_payload))
+        if (!compute_total_payload(ctx, total_payload, layout))
             return 0;
 
         std::uint64_t total_u64 = sizeof(details::file_header) + counts_bytes + total_payload;
@@ -1041,7 +1103,7 @@ namespace details
                                                   std::unique_ptr<std::uint8_t[]> reuse_buf = nullptr,
                                                   std::size_t reuse_cap = 0)
     {
-        std::uint64_t req_u64 = required_bytes_u64(size, page_size);
+        std::uint64_t req_u64 = required_bytes_u64(size, page_size, layout);
 
         if (!data || req_u64 == 0 || req_u64 > (std::numeric_limits<std::size_t>::max)())
             return {};
@@ -1096,7 +1158,7 @@ namespace details
 
         std::uint64_t total_payload = 0;
 
-        if (!compute_total_payload(ctx, total_payload))
+        if (!compute_total_payload(ctx, total_payload, layout))
             return false;
 
         try
@@ -1133,9 +1195,11 @@ namespace details
 struct bitmap_compiler
 {
     // Exact flat index size in bytes (O(1), 0 on invalid parameters)
-    static std::uint64_t required_bytes(std::size_t data_size, std::size_t page_size = 4096) noexcept
+    static std::uint64_t required_bytes(std::size_t data_size,
+                                        std::size_t page_size = 4096,
+                                        bitmap_layout layout = bitmap_layout::by_tile) noexcept
     {
-        return details::required_bytes_u64(data_size, page_size);
+        return details::required_bytes_u64(data_size, page_size, layout);
     }
 
     // Zero-copy build directly into caller-owned buffer `dst` (returns bytes written, 0 on error)

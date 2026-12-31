@@ -25,7 +25,7 @@ namespace
 
 int main()
 {
-    constexpr std::size_t buf_size = 100ULL * 1024ULL * 1024ULL; // 100 MiB
+    constexpr std::size_t buf_size = 1ULL * 1024ULL * 1024ULL; // 100 MiB
 
     std::vector<std::uint8_t> buf(buf_size);
     {

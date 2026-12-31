@@ -125,10 +125,11 @@ namespace details
     inline constexpr std::uint32_t format_version = HEXBITMAP_FORMAT_VERSION;
 
     // Header flag bits describing payload encoding and metadata sections.
-    inline constexpr std::uint32_t flag_dense_bitmap = 1u; // Uncompressed 1-bit-per-page bitmap payload.
-    inline constexpr std::uint32_t flag_word_major = 2u;   // Payload ordered as words[total_words][65536].
-    inline constexpr std::uint32_t flag_tile_major = 4u;   // Payload ordered as tiles of tile[65536][tw].
-    inline constexpr std::uint32_t flag_cardinality = 8u;  // Per-bucket uint32_t hit counts precede payload.
+    inline constexpr std::uint32_t flag_dense_bitmap = 1u;  // Uncompressed 1-bit-per-page bitmap payload.
+    inline constexpr std::uint32_t flag_word_major = 2u;    // Payload ordered as words[total_words][65536].
+    inline constexpr std::uint32_t flag_tile_major = 4u;    // Payload ordered as tiles of tile[65536][tw].
+    inline constexpr std::uint32_t flag_cardinality = 8u;   // Per-bucket uint32_t hit counts precede payload.
+    inline constexpr std::uint32_t flag_block_header = 16u; // Each word block starts with a 64-byte word_block_header (word-major only).
 
     // Total number of distinct 2-gram buckets (all possible 16-bit byte pairs: 0x0000..0xFFFF).
     inline constexpr std::size_t buckets = 65536;
@@ -164,6 +165,26 @@ namespace details
 
     static_assert(sizeof(file_header) == 64, "file_header must be 64 bytes");
 
+    struct word_block_header
+    {
+        std::uint64_t hash;        // 64-bit hash of the source bytes covered by this word (including +1 cross-page tail byte).
+        std::uint64_t data_offset; // Starting FOA (file offset / linear offset from source start) of this word block.
+        std::uint32_t data_size;   // Source byte length covered by this word block (clamped for the final word).
+        std::uint32_t page_count;  // Number of indexed pages stored in this word block (1..64).
+        std::uint32_t flags;       // Reserved per-block flags.
+        std::uint32_t reserved0;   // Alignment padding.
+        std::uint64_t reserved[4]; // Reserved for future metadata extensions.
+    };
+
+    static_assert(sizeof(word_block_header) == 64, "word_block_header must be 64 bytes");
+
+    // Word-block stride constants (word-major layout with per-block 64-byte metadata header).
+    inline constexpr std::size_t word_payload_bytes = buckets * sizeof(std::uint64_t);
+    inline constexpr std::size_t word_header_bytes  = sizeof(word_block_header);
+    inline constexpr std::size_t word_stride_bytes  = word_header_bytes + word_payload_bytes;
+    inline constexpr std::size_t word_hdr_u64       = word_header_bytes / sizeof(std::uint64_t);
+    inline constexpr std::size_t word_stride_u64    = word_stride_bytes / sizeof(std::uint64_t);
+
     // Converts a power-of-two page size in [1 KiB, 64 KiB] to its log2 shift.
     // Returns 0 if the page size is out of range or not a power of two.
     inline std::uint32_t page_size_to_shift(std::size_t page_size) noexcept
@@ -181,8 +202,13 @@ namespace details
         if ((flags & required) != required)
             return false;
         // Require XOR: tile-major and word-major layouts are mutually exclusive.
-        return static_cast<bool>(flags & flag_tile_major) !=
-            static_cast<bool>(flags & flag_word_major);
+        if (static_cast<bool>(flags & flag_tile_major) ==
+            static_cast<bool>(flags & flag_word_major))
+            return false;
+        // Per-word block headers are only defined for word-major layout.
+        if ((flags & flag_block_header) && !(flags & flag_word_major))
+            return false;
+        return true;
     }
 
     // Validates the fixed 64-byte header fields and expected section offsets.
@@ -221,8 +247,9 @@ namespace details
             return false;
 
         std::uint64_t total_words = (hdr.num_pages + 63ULL) >> 6;
-        constexpr std::uint64_t word_bytes =
-            static_cast<std::uint64_t>(buckets) * sizeof(std::uint64_t);
+        const std::uint64_t word_bytes = (hdr.flags & flag_block_header)
+            ? static_cast<std::uint64_t>(word_stride_bytes)
+            : static_cast<std::uint64_t>(word_payload_bytes);
         // Divide first to prevent uint64_t multiplication overflow when validating
         // that the payload stays within the 44-bit offset limit.
         if (total_words == 0 || total_words > offset_mask / word_bytes)
@@ -355,6 +382,8 @@ namespace details
         {
             if (w >= bitmap.total_words)
                 return 0ULL;
+            if (bitmap.flags & flag_block_header)
+                return bitmap.words[w * word_stride_u64 + word_hdr_u64 + static_cast<std::size_t>(key)];
             return bitmap.words[w * buckets + static_cast<std::size_t>(key)];
         }
     };

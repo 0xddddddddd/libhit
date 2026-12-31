@@ -9,6 +9,10 @@
 > **说明 / Note**：在 Debug 构建下，编译器通常不会积极内联关键路径上的辅助函数，因此吞吐量会明显低于 Release 模式；后续计划在 `std::simd` 可用后进一步改善这一情况。  
 > In Debug builds, throughput is significantly lower than in Release mode because compilers generally refrain from inlining helper functions on the hot path. This is expected to improve once `std::simd` is adopted.
 
+**快速导航**：[功能](#功能) · [平台支持](#系统与平台支持) · [模式格式](#模式格式) · [快速开始](#快速开始) · [API](#api-概览) · [构建](#构建项目与示例) · [📊 性能报表](benchmark/README.md) · [Python](#python-模块) · [易语言](#易语言支持库e_libhit)
+
+---
+
 ## 功能
 
 - 模式支持完整字节（`57`）、单字节通配符(`?`)、单字节(`A`)、整字节通配符（`??`）和半字节通配符（`5?`、`?9`）。
@@ -18,50 +22,52 @@
 - Header-only：核心实现位于 `include/hex_match.hpp`，无需单独编译库。
 - 同时提供 Python 扩展与易语言（E 语言）支持库（静态库 + FNE）。
 
+---
+
 ## 系统与平台支持
 
 ### 系统 / 架构支持
 
-| 平台 | C++ | x86 SIMD | NEON | Python | 易语言 |
+| 平&#8288;台 | C++ | x86&nbsp;SIMD | NEON | Python | 易&#8288;语&#8288;言 |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| Windows x86 (Win32) | ✅ | ✅ | ❌ | ✅ | ✅ |
-| Windows x64 (AMD64) | ✅ | ✅ | ❌ | ✅ | ❌ |
-| Windows ARM64 | ✅ | ❌ | ✅ | ✅ | ❌ |
-| Linux x86_64 | ✅ | ✅ | ❌ | ✅ | ❌ |
-| Linux aarch64 | ✅ | ❌ | ✅ | ✅ | ❌ |
-| Linux armv7l | ✅ | ❌ | ✅* | ✅ | ❌ |
-| 其他平台 | ❌ | ❌ | ❌ | ❌ | ❌ |
+| Windows&nbsp;x86&nbsp;(Win32) | ✅ | ✅ | ❌ | ✅ | ✅ |
+| Windows&nbsp;x64&nbsp;(AMD64) | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Windows&nbsp;ARM64 | ✅ | ❌ | ✅ | ✅ | ❌ |
+| Linux&nbsp;x86_64 | ✅ | ✅ | ❌ | ✅ | ❌ |
+| Linux&nbsp;aarch64 | ✅ | ❌ | ✅ | ✅ | ❌ |
+| Linux&nbsp;armv7l | ✅ | ❌ | ✅ | ✅ | ❌ |
+| 其&#8288;他&#8288;平&#8288;台 | ❌ | ❌ | ❌ | ❌ | ❌ |
 
 - `x86 SIMD`：scalar / SSE2 / SSE4.1 / AVX2 / AVX-512；编译可用性取决于编译器 ISA 选项，运行时仍需 CPU 支持。
-- `NEON`：ARM64 默认启用；`*` Linux armv7l 需编译时定义 `__ARM_NEON` / `__ARM_NEON__`，否则回退 scalar。
+- `NEON`：ARM64 默认启用；Linux armv7l 需编译时定义 `__ARM_NEON` / `__ARM_NEON__`，否则回退 scalar。
 - `Python`：`cp311-abi3` wheel（Python 3.11+）；Windows 标签 `win32` / `win_amd64` / `win_arm64`，Linux 同时提供 manylinux（glibc）与 musllinux（musl），armv7l manylinux 为 `manylinux_2_35`。
 - `易语言`：仅 Windows x86（Win32）支持库，提供 `v142` / `v145` 静态库与 FNE。
 - `其他平台`：仅头文件 scalar 路径可能在未验证平台编译，当前不在 CI 覆盖范围。
 
 ### API 支持矩阵
 
-| API | Win x86 | Win x64 | Win ARM64 | Linux x64 | Linux ARM64 | Linux ARMv7 |
+| API | Win<br>x86 | Win<br>x64 | Win<br>ARM64 | Linux<br>x64 | Linux<br>ARM64 | Linux<br>ARMv7 |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: |
-| C++ Header API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| C++ scalar | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| C++ x86 SIMD | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
-| C++ NEON | ❌ | ❌ | ✅ | ❌ | ✅ | ✅* |
-| Python API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| 易语言 API | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
-| 示例 / 测试 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++&nbsp;Header&nbsp;API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++&nbsp;scalar | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| C++&nbsp;x86&nbsp;SIMD | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ |
+| C++&nbsp;NEON | ❌ | ❌ | ✅ | ❌ | ✅ | ✅ |
+| Python&nbsp;API | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| 易&#8288;语&#8288;言&nbsp;API | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
+| 示&#8288;例&nbsp;/&nbsp;测&#8288;试 | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 - `C++ Header API`：`search_pattern` / `parser_pattern` / `resolve_result` / `as_*`
 - `C++ x86 SIMD`：`sse2` / `sse41` / `avx2` / `avx512`；`C++ NEON`：`neon`
 - `Python API`：`parser_pattern` / `search_pattern` / `search_pattern_range` / `resolve_*`
 - `易语言 API`：`ParserPattern` / `SearchPattern*` / `Resolve*`
-- `*` armv7l NEON 需启用 NEON 编译宏。
+- armv7l NEON 需启用 NEON 编译宏。
 - “✅”表示有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持，运行时请优先使用 `simd_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
 
 ### 平台与指令集宏
 
 头文件在包含时根据编译器和目标架构自动设置以下宏；所有 `HEXMATCH_ARCH_*` 宏互斥，只有一个为 `1`。
 
-| 宏 | 含义 / 触发条件 |
+| 宏 | 含&#8288;义&nbsp;/&nbsp;触&#8288;发&#8288;条&#8288;件 |
 | --- | --- |
 | `HEXMATCH_ARCH_X86` | 目标为 x86/x64：`_M_X64`、`_M_IX86`、`__x86_64__` 或 `__i386__` |
 | `HEXMATCH_ARCH_ARM64` | 目标为 ARM64：`_M_ARM64` 或 `__aarch64__` |
@@ -88,20 +94,24 @@
 #include <hex_match.hpp>
 ```
 
+---
+
 ## 模式格式
 
 每个模式字节由两个十六进制字符组成，字节之间可使用空格：
 
-| 模式 | 掩码 | 含义 | 示例匹配 |
+| 模&#8288;式 | 掩&#8288;码 | 含&#8288;义 | 示&#8288;例&#8288;匹&#8288;配 |
 | --- | --- | --- | --- |
-| `57` | `0xFF` | 精确匹配完整字节 | `0x57` |
-| `A` | `0xFF` | 精确匹配完整字节 | `0xA` |
-| `?` | `0x00` | 高、低半字节均为通配符 | `0x00`–`0xFF` |
-| `??` | `0x00` | 高、低半字节均为通配符 | `0x00`–`0xFF` |
-| `5?` | `0xF0` | 高半字节为 `5`，低半字节任意 | `0x50`–`0x5F` |
-| `?9` | `0x0F` | 低半字节为 `9`，高半字节任意 | `0x09`、`0x19`、…、`0xF9` |
+| `57` | `0xFF` | 精&#8288;确&#8288;匹&#8288;配&#8288;完&#8288;整&#8288;字&#8288;节 | `0x57` |
+| `A` | `0xFF` | 精&#8288;确&#8288;匹&#8288;配&#8288;完&#8288;整&#8288;字&#8288;节 | `0xA` |
+| `?` | `0x00` | 高、低&#8288;半&#8288;字&#8288;节&#8288;均&#8288;为&#8288;通&#8288;配&#8288;符 | `0x00`–`0xFF` |
+| `??` | `0x00` | 高、低&#8288;半&#8288;字&#8288;节&#8288;均&#8288;为&#8288;通&#8288;配&#8288;符 | `0x00`–`0xFF` |
+| `5?` | `0xF0` | 高&#8288;半&#8288;字&#8288;节&#8288;为&nbsp;`5`，低&#8288;半&#8288;字&#8288;节&#8288;任&#8288;意 | `0x50`–`0x5F` |
+| `?9` | `0x0F` | 低&#8288;半&#8288;字&#8288;节&#8288;为&nbsp;`9`，高&#8288;半&#8288;字&#8288;节&#8288;任&#8288;意 | `0x09`、`0x19`、…、`0xF9` |
 
 当前实现要求模式至少包含 **2 个精确字节锚点**（`mask == 0xFF` 的完整十六进制字节，如 `48 8B`）。`4?`、`?8`、`??` 等半字节/整字节通配符不算锚点；仅有一个精确字节、空模式、格式错误的模式，或不含两个精确字节锚点的模式不会匹配。
+
+---
 
 ## 快速开始
 
@@ -126,36 +136,38 @@ search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", [](const std::uint8_t* pos, std::
 
 匹配通配符时，只需更改模式，例如 `"48 8B ?? 5? ?9"`。结束地址不包含在搜索范围内，且 `start` 与 `end` 必须描述有效、可读的同一缓冲区区间。
 
+---
+
 ## API 概览
 
 `include/hex_match.hpp` 已移除 `search_pattern_sse2` / `_sse41` / `_avx2` / `_avx512` 独立命名函数，统一由 `simd_mode`（默认 `simd_mode::auto_select` 自动选择当前 CPU 最优指令集）调度。
 
 ### 1. 搜索与解析接口
 
-| 接口 | 返回 | 说明 |
+| 接&#8288;口 | 返&#8288;回 | 说&#8288;明 |
 | --- | --- | --- |
-| STL 指针 / 整数区间 | `T` | `search_pattern(first, last, pattern, [index], [mode], [filter])`<br>保留指针类型与 `const`；未命中返回 `last`；`filter` 作第 4 参时 `index=0` |
-| STL 连续容器 | `std::uint8_t*` | `search_pattern(range, pattern, [index], [mode], [filter])`<br>支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
-| 一步解析结果 | 由 `spec` 决定 | `search_pattern(first, last \| range, pattern, spec, [index], [mode])`<br>未命中返回 `nullptr` / `0` / 空 `span` / 空 `string_view` |
-| 独立结果解析 | 由 `spec` 决定 | `resolve_result(pos, spec)`；按 `as_*` 规范转换地址、值、偏移、字节段或字符串 |
-| 旧版兼容接口 | `bool` | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])`<br>8/9/10 参数兼容；`false` = 命中，`true` = 未命中或参数无效 |
-| 模式预解析 | `bool` | `parser_pattern(sv, out_vec)`；解析一次后可复用 `vector<uint16_t>` / `span<const uint16_t>`；`false` = 成功 |
+| STL&nbsp;指&#8288;针&nbsp;/&nbsp;整&#8288;数&#8288;区&#8288;间 | `T` | `search_pattern(first, last, pattern, [index], [mode], [filter])`<br>保留指针类型与 `const`；未命中返回 `last`；`filter` 作第 4 参时 `index=0` |
+| STL&nbsp;连&#8288;续&#8288;容&#8288;器 | `std::uint8_t*` | `search_pattern(range, pattern, [index], [mode], [filter])`<br>支持 `vector`/`array`/`span`/`string`/`string_view`/C 数组（含多字节元素容器） |
+| 一&#8288;步&#8288;解&#8288;析&#8288;结&#8288;果 | 由&nbsp;`spec`&nbsp;决&#8288;定 | `search_pattern(first, last \| range, pattern, spec, [index], [mode])`<br>未命中返回 `nullptr` / `0` / 空 `span` / 空 `string_view` |
+| 独&#8288;立&#8288;结&#8288;果&#8288;解&#8288;析 | 由&nbsp;`spec`&nbsp;决&#8288;定 | `resolve_result(pos, spec)`；按 `as_*` 规范转换地址、值、偏移、字节段或字符串 |
+| 旧&#8288;版&#8288;兼&#8288;容&#8288;接&#8288;口 | `bool` | `search_pattern(start, end \| range, kw, index, offset, size, type, out, [filter], [mode])`<br>8/9/10 参数兼容；`false` = 命中，`true` = 未命中或参数无效 |
+| 模&#8288;式&#8288;预&#8288;解&#8288;析 | `bool` | `parser_pattern(sv, out_vec)`；解析一次后可复用 `vector<uint16_t>` / `span<const uint16_t>`；`false` = 成功 |
 
 ### 2. 结果规范（`as_*`）
 
-| 规范 | 返回类型 | 说明 |
+| 规&#8288;范 | 返&#8288;回&#8288;类&#8288;型 | 说&#8288;明 |
 | --- | --- | --- |
 | `as_address` | `T`（默认 `std::uint8_t*`） | `{ offset = 0 }`；返回 `pos + offset`，支持正负偏移 |
-| `as_relative<Disp = int32_t>` | `T`（默认 `std::uint8_t*`） | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；计算 `base + instr_size + *(Disp*)(base + disp_offset)` |
+| `as_relative<Disp = int32_t>` | `T`（默认 `std::uint8_t*`） | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；计算 `base + instr_size + *(Disp*)(base + disp_offset)` |
 | `as_value<Value>` | `Value` | `{ offset = 0 }`；以 `memcpy` 读取 `pos + offset` 处的 trivially copyable 值 |
 | `as_offset` | `std::ptrdiff_t` | `{ base = nullptr, offset = 0 }`；计算相对 `base` 的偏移（如 RVA） |
 | `as_bytes` | `std::span<const std::uint8_t>` | `{ offset = 0, length = 0 }`；返回固定长度只读字节视图 |
 | `as_string` | `std::string_view` | `{ offset = 0, max_len = 0 }`；读取 `\0` 结尾字符串，`max_len > 0` 时限制最大扫描长度 |
-| `as_relative_value<Value, Disp = int32_t>` | `Value` | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；先按 `as_relative` 算目标地址，再读取目标处的 `Value` |
+| `as_relative_value<Value, Disp = int32_t>` | `Value` | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；先按 `as_relative` 算目标地址，再读取目标处的 `Value` |
 
 ### 3. 默认参数与 `simd_mode`
 
-| 参数 / 枚举 | 默认值 / 可选值 | 说明 |
+| 参&#8288;数&nbsp;/&nbsp;枚&#8288;举 | 默&#8288;认&#8288;值&nbsp;/&nbsp;可&#8288;选&#8288;值 | 说&#8288;明 |
 | --- | --- | --- |
 | `index` | `1`（回调优先重载为 `0`） | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
 | `mode` | `simd_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → neon → scalar`（仅选择当前编译与 CPU 支持的实现） |
@@ -198,6 +210,8 @@ bool failed = search_pattern(begin, end, pat, 1, 0, 0, match_address, out);
 ```
 
 偏移、读取宽度和地址计算必须处于调用者可安全访问的范围内。完整示例见 `test/contract/main.cc` 与 `src/small/main.cc`。请以 `include/hex_match.hpp` 中的函数签名与实现为准；该头文件是当前 API 的权威来源。
+
+---
 
 ## 构建项目与示例
 
@@ -249,7 +263,15 @@ ctest --test-dir build --output-on-failure
 
 文件示例所需数据来自 `vsprojects/small_file/test_data.bin` 和 `vsprojects/small_filter/test_data.bin`，CMake 会在配置时复制到对应的构建目录。
 
-## Benchmark
+---
+
+## 性能测试
+
+> 📊 **[查看完整性能对比报表 → benchmark/README.md](benchmark/README.md)**
+>
+> `libhit` vs `libhat` vs `yara/ac` vs `std::search`，覆盖 x86 / x64、4 MiB ～ 1024 MiB。
+
+### 运行本地基准
 
 `test/benchmark.cc` 使用 Google Benchmark 测量不同搜索实现的性能。依赖通过 Git 子模块固定为 Google Benchmark `v1.10.0`（见 `.gitmodules`）。首次克隆仓库时初始化子模块：
 
@@ -263,56 +285,9 @@ git submodule update --init --recursive
 cmake --build build --config Release --target libhit_benchmark
 ```
 
-Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近缓冲区末尾；首次运行会初始化该数据。下方性能数据为已完成的实测结果，来自 README 记录的测试环境；不同 CPU、编译器、构建配置及系统负载可能导致结果变化。
+Benchmark 当前会创建 **32 MiB** 测试缓冲区，搜索命中位置靠近缓冲区末尾；首次运行会初始化该数据。
 
-## 性能测试
-
-### 测试环境
-
-| 项目 | 配置 |
-| --- | --- |
-| 操作系统 | Windows 11 26H2 |
-| 开发工具 | Visual Studio LTSC 18.11 |
-| 处理器 | Intel Core i9-13950HX |
-| 内存 | 96 GB DDR5 5200 MT/s |
-| 基准框架 | Google Benchmark |
-| 线程数 | 1、4 |
-| 指标 | Time、CPU、Iterations、bytes_per_second |
-
-### 吞吐量总览（GiB/s）
-
-> - **横向吞吐对比**：`libhit` vs [`libhat`](https://github.com/BasedInc/libhat) vs `std::search`（x86 & x64，4M–1024M 详细报表）请点击查看 **[benchmark/README.md](benchmark/README.md)**。
-> - **32 MiB** 位于本机 **36 MiB L3** 缓存内（Visual Studio Release，`/GL` + `/LTCG` + `/Oi`）。
-> - **64 MiB 起**超出 L3 缓存，进入主存（DDR5-5200 双通道，理论峰值约 **77.5 GiB/s**）；64–1024 MiB 测试使用 `/O2` + `/Oi` + `/GL` + `/LTCG` 并预留 64B 安全尾区。
-> - 每列加粗分别为 **单线程** 与 **4 线程** 最高值。
-
-#### x86
-
-| 实现 | 线程 | 32 MiB (L3) | 64 MiB | 128 MiB | 512 MiB | 1024 MiB |
-| --- | :---: | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 10.40 | 10.38 | 10.15 | 9.99 | 10.23 |
-| Scalar | 4 | 37.84 | 36.59 | 37.24 | 36.53 | 36.37 |
-| SSE2 | 1 | 41.68 | 23.16 | 21.44 | 22.51 | 21.53 |
-| SSE2 | 4 | 130.68 | 64.10 | 62.64 | 68.49 | 67.24 |
-| SSE4.1 | 1 | 41.39 | 23.18 | 21.41 | 22.32 | 21.48 |
-| SSE4.1 | 4 | 131.80 | **69.61** | **73.60** | **69.29** | **74.59** |
-| AVX2 | 1 | **46.53** | **25.33** | **24.57** | **23.74** | **23.93** |
-| AVX2 | 4 | **140.39** | 65.94 | 70.77 | 66.44 | 70.64 |
-
-#### x64
-
-| 实现 | 线程 | 32 MiB (L3) | 64 MiB | 128 MiB | 512 MiB | 1024 MiB |
-| --- | :---: | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 1 | 18.81 | 17.84 | 16.31 | 15.83 | 16.19 |
-| Scalar | 4 | 62.72 | 55.93 | 53.06 | 53.23 | 57.69 |
-| SSE2 | 1 | 43.20 | 25.47 | 22.29 | 22.04 | 22.23 |
-| SSE2 | 4 | 133.40 | 75.34 | 68.35 | **76.01** | **71.45** |
-| SSE4.1 | 1 | 42.75 | 25.37 | 23.58 | 22.14 | 22.21 |
-| SSE4.1 | 4 | 130.98 | 66.24 | **73.28** | 70.48 | 67.84 |
-| AVX2 | 1 | **44.52** | **26.51** | **24.31** | **22.83** | **22.78** |
-| AVX2 | 4 | **134.39** | **77.17** | 72.12 | 74.60 | 64.41 |
-
-> 以上为已测量数据，不是跨平台性能保证。测试代码中的缓冲区大小应与对应数据集一致；运行不同数据集时请记录所用代码版本和配置。
+---
 
 ## Python 模块
 
@@ -341,6 +316,8 @@ opcode = libhit.resolve_value(data, pos, "u8")               # 按类型读取�
 
 完整 Python API 说明见 [python_hit/README.md](python_hit/README.md)。
 
+---
+
 ## 易语言支持库（e_libhit）
 
 提供 Windows x86 易语言支持库（动态库 `e_libhit.fne` + 静态库 `e_libhit_static.lib`），可通过 GitHub Actions 自动构建并按工具集分别发布（`e_libhit-windows-x86-v142.zip`、`e_libhit-windows-x86-v145.zip`）。
@@ -356,19 +333,19 @@ opcode = libhit.resolve_value(data, pos, "u8")               # 按类型读取�
 
 ### 导出命令
 
-| 分类 | 命令 | 说明 |
+| 分&#8288;类 | 命&#8288;令 | 说&#8288;明 |
 | --- | --- | --- |
-| 特征码搜索 | `ParserPattern` | 预解析十六进制特征码文本到字节集，供后续搜索复用 |
-| 特征码搜索 | `SearchPatternAuto` | 自动选择当前 CPU 支持的最快指令集进行搜索 |
-| 特征码搜索 | `SearchPattern` | 按指定的 `#HitMode*` 搜索模式执行特征码搜索 |
-| 特征码搜索 | `SearchPatternSse2` / `SearchPatternAvx2` / `SearchPatternAvx512` | 显式使用 SSE2 / AVX2 / AVX-512 指令集搜索 |
-| 结果解析 | `ResolveAddress` | 计算 `命中地址 + 偏移` |
-| 结果解析 | `ResolveRelative` | 解析相对跳转/调用（`E8`/`E9`/`0F 84` 等）目标地址 |
-| 结果解析 | `ResolveValue` | 按 `1`/`2`/`4`/`8` 字节读取命中偏移处的数值 |
-| 结果解析 | `ResolveOffset` | 计算相对基址的偏移（如 RVA） |
-| 结果解析 | `ResolveBytes` | 读取固定长度字节集到目标缓冲区 |
-| 结果解析 | `ResolveString` | 读取 `\0` 结尾字符串（支持 `最大长度`）到目标缓冲区 |
-| 结果解析 | `ResolveRelativeValue` | 先解析相对跳转/调用目标地址，再读取目标处的数值 |
+| 特&#8288;征&#8288;码&#8288;搜&#8288;索 | `ParserPattern` | 预解析十六进制特征码文本到字节集，供后续搜索复用 |
+| 特&#8288;征&#8288;码&#8288;搜&#8288;索 | `SearchPatternAuto` | 自动选择当前 CPU 支持的最快指令集进行搜索 |
+| 特&#8288;征&#8288;码&#8288;搜&#8288;索 | `SearchPattern` | 按指定的搜索模式常量（如 `#HitModeAuto`）执行特征码搜索 |
+| 特&#8288;征&#8288;码&#8288;搜&#8288;索 | `SearchPatternSse2` /<br>`SearchPatternAvx2` /<br>`SearchPatternAvx512` | 显式使用 SSE2 / AVX2 / AVX-512 指令集搜索 |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveAddress` | 计算 `命中地址 + 偏移` |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveRelative` | 解析相对跳转/调用（`E8`/`E9`/`0F 84` 等）目标地址 |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveValue` | 按 `1`/`2`/`4`/`8` 字节读取命中偏移处的数值 |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveOffset` | 计算相对基址的偏移（如 RVA） |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveBytes` | 读取固定长度字节集到目标缓冲区 |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveString` | 读取 `\0` 结尾字符串（支持 `最大长度`）到目标缓冲区 |
+| 结&#8288;果&#8288;解&#8288;析 | `ResolveRelativeValue` | 先解析相对跳转/调用目标地址，再读取目标处的数值 |
 
 ### 支持库常量
 
@@ -381,6 +358,8 @@ opcode = libhit.resolve_value(data, pos, "u8")               # 按类型读取�
 - 若使用 **`v145`** 构建包（`e_libhit-windows-x86-v145.zip`），需搭配 VS2026 (`v145`) 链接器；
 
 已提供打包好的独立链接器及配置教程，详见 [e_libhit/linker/README.md](e_libhit/linker/README.md)。
+
+---
 
 ## 目录结构
 
@@ -438,6 +417,8 @@ libhit.slnx                           Visual Studio 解决方案
 LICENSE.txt                           开源许可证
 pyproject.toml                        Python 打包配置（scikit-build-core）
 ```
+
+---
 
 ## 注意事项
 

@@ -18,7 +18,7 @@ namespace libhit
         match_type type;
         std::int32_t& refaddr;
         libhit::e_filter_fn filter = nullptr;
-        match_mode mode = match_mode::auto_select;
+        simd_mode mode = simd_mode::auto_select;
     };
 
     template <typename F>
@@ -121,7 +121,7 @@ void libhit_search_pattern_sse2(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg
                                   args.type,
                                   args.refaddr,
                                   args.filter,
-                                  match_mode::sse2);
+                                  simd_mode::sse2);
         }));
 
         return;
@@ -163,7 +163,7 @@ void libhit_search_pattern_avx2(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF arg
                                   args.type,
                                   args.refaddr,
                                   args.filter,
-                                  match_mode::avx2);
+                                  simd_mode::avx2);
         }));
 
         return;
@@ -205,7 +205,7 @@ void libhit_search_pattern_avx512(PMDATA_INF ret_data, INT arg_cnt, PMDATA_INF a
                                   args.type,
                                   args.refaddr,
                                   args.filter,
-                                  match_mode::avx512);
+                                  simd_mode::avx512);
         }));
 
         return;

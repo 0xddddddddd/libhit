@@ -32,7 +32,7 @@ namespace
                                  const Range& range,
                                  const Pat& pat,
                                  std::size_t nth,
-                                 match_mode mode = match_mode::auto_select)
+                                 simd_mode mode = simd_mode::auto_select)
     {
         std::size_t seen = 0;
         const std::uint8_t* out = range.data() + range.size();
@@ -347,14 +347,14 @@ int main()
               be_traits::pair(0x12u, 0x34u) == 0x1234u,
               "endian_traits extract exact little/big endian 2-gram keys");
 
-        const auto rad_scalar = bitmap_compiler::build(buf, 4096, match_mode::scalar);
+        const auto rad_scalar = bitmap_compiler::build(buf, 4096, simd_mode::scalar);
         const bitmap_gram_view rad_scalar_view = bitmap_view(rad_scalar);
         check(!bitmap_empty(rad_scalar_view) &&
               bitmap_bytes(rad_scalar_view) == bitmap_bytes(idx_view) &&
               std::memcmp(bitmap_raw_data(rad_scalar_view), bitmap_raw_data(idx_view), bitmap_bytes(idx_view)) == 0,
               "radix_builder scalar matches auto_select bit-for-bit");
 
-        auto check_mode = [&](match_mode m, const char* build_label, const char* search_label) {
+        auto check_mode = [&](simd_mode m, const char* build_label, const char* search_label) {
             const auto built = bitmap_compiler::build(buf, 4096, m);
             const bitmap_gram_view built_view = bitmap_view(built);
             check(!bitmap_empty(built_view) &&
@@ -368,38 +368,38 @@ int main()
                   search_label);
         };
 
-        check(find_nth(idx_view, buf, pat_wildcard, 1, match_mode::scalar) == buf.data() + pos_cross_1 &&
-              find_nth(idx_view, buf, pat_wildcard, 2, match_mode::scalar) == buf.data() + pos_cross_2 &&
-              find_nth(idx_view, buf, pat_wildcard, 3, match_mode::scalar) == buf.data() + pos_tail,
+        check(find_nth(idx_view, buf, pat_wildcard, 1, simd_mode::scalar) == buf.data() + pos_cross_1 &&
+              find_nth(idx_view, buf, pat_wildcard, 2, simd_mode::scalar) == buf.data() + pos_cross_2 &&
+              find_nth(idx_view, buf, pat_wildcard, 3, simd_mode::scalar) == buf.data() + pos_tail,
               "search_bitmap(scalar) matches exact hits");
 
 #if HEXMATCH_HAS_SSE2
         if (details::cpu_ok<details::sse2>())
-            check_mode(match_mode::sse2, "radix_builder sse2 matches scalar bit-for-bit", "search_bitmap(sse2) matches exact hits");
+            check_mode(simd_mode::sse2, "radix_builder sse2 matches scalar bit-for-bit", "search_bitmap(sse2) matches exact hits");
 #endif
 #if HEXMATCH_HAS_SSE41
         if (details::cpu_ok<details::sse41>())
-            check(find_nth(idx_view, buf, pat_wildcard, 1, match_mode::sse41) == buf.data() + pos_cross_1 &&
-                  find_nth(idx_view, buf, pat_wildcard, 3, match_mode::sse41) == buf.data() + pos_tail,
+            check(find_nth(idx_view, buf, pat_wildcard, 1, simd_mode::sse41) == buf.data() + pos_cross_1 &&
+                  find_nth(idx_view, buf, pat_wildcard, 3, simd_mode::sse41) == buf.data() + pos_tail,
                   "search_bitmap(sse41) matches exact hits");
 #endif
 #if HEXMATCH_HAS_AVX2
         if (details::cpu_ok<details::avx2>())
-            check_mode(match_mode::avx2, "radix_builder avx2 matches scalar bit-for-bit", "search_bitmap(avx2) matches exact hits");
+            check_mode(simd_mode::avx2, "radix_builder avx2 matches scalar bit-for-bit", "search_bitmap(avx2) matches exact hits");
 #endif
 #if HEXMATCH_HAS_AVX512
         if (details::cpu_ok<details::avx512>())
-            check_mode(match_mode::avx512, "radix_builder avx512 matches scalar bit-for-bit", "search_bitmap(avx512) matches exact hits");
+            check_mode(simd_mode::avx512, "radix_builder avx512 matches scalar bit-for-bit", "search_bitmap(avx512) matches exact hits");
 #endif
 #if HEXMATCH_HAS_NEON
         if (details::cpu_ok<details::neon>())
-            check_mode(match_mode::neon, "radix_builder neon matches scalar bit-for-bit", "search_bitmap(neon) matches exact hits");
+            check_mode(simd_mode::neon, "radix_builder neon matches scalar bit-for-bit", "search_bitmap(neon) matches exact hits");
 #endif
     }
 
     // --- Test 12: Switchable layout engine (word_layout vs tile_layout) ---
     {
-        bitmap_gram wm = bitmap_compiler::build(buf, 4096, match_mode::auto_select, bitmap_layout::by_word);
+        bitmap_gram wm = bitmap_compiler::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word);
         const bitmap_gram_view wm_view = bitmap_view(wm);
         check(!bitmap_empty(wm_view) && bitmap_is_word_major(wm_view) && !bitmap_is_tile_major(wm_view) &&
               bitmap_layout_of(wm_view) == bitmap_layout::by_word &&
@@ -415,7 +415,7 @@ int main()
               search_bitmap<word_layout>(wm_view, buf, "48 8B F3 C4") == buf.data() + pos_word_before,
               "word_layout and tile_layout queries match 1:1 (including cross-word carries)");
 
-        const auto wm_scalar = bitmap_compiler::build(buf, 4096, match_mode::scalar, bitmap_layout::by_word);
+        const auto wm_scalar = bitmap_compiler::build(buf, 4096, simd_mode::scalar, bitmap_layout::by_word);
         const bitmap_gram_view wm_scalar_view = bitmap_view(wm_scalar);
         check(!bitmap_empty(wm_scalar_view) &&
               bitmap_bytes(wm_scalar_view) == bitmap_bytes(wm_view) &&
@@ -423,7 +423,7 @@ int main()
               "word_layout scalar matches auto_select bit-for-bit");
 
         const auto wm_path = std::filesystem::temp_directory_path() / "libhit_hex_index_wm.hitidx";
-        check(bitmap_compiler::build_to_file(buf, wm_path, 4096, match_mode::auto_select, bitmap_layout::by_word),
+        check(bitmap_compiler::build_to_file(buf, wm_path, 4096, simd_mode::auto_select, bitmap_layout::by_word),
               "word_layout build_to_file() succeeds");
         bitmap_mmap wm_mm{};
         check(mmap_open(wm_mm, wm_path) &&
@@ -462,12 +462,12 @@ int main()
         std::error_code ec4;
         std::filesystem::remove(wm_path, ec4);
 
-        bitmap_gram switcher = bitmap_compiler::build(buf, 4096, match_mode::auto_select, bitmap_layout::by_tile);
+        bitmap_gram switcher = bitmap_compiler::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_tile);
         check(bitmap_layout_of(bitmap_view(switcher)) == bitmap_layout::by_tile &&
-              bitmap_compiler::build(switcher, buf, 4096, match_mode::auto_select, bitmap_layout::by_word) &&
+              bitmap_compiler::build(switcher, buf, 4096, simd_mode::auto_select, bitmap_layout::by_word) &&
               bitmap_layout_of(bitmap_view(switcher)) == bitmap_layout::by_word &&
               find_nth<word_layout>(bitmap_view(switcher), buf, pat_wildcard, 3) == buf.data() + pos_tail &&
-              bitmap_compiler::build(switcher, buf, 4096, match_mode::auto_select, bitmap_layout::by_tile) &&
+              bitmap_compiler::build(switcher, buf, 4096, simd_mode::auto_select, bitmap_layout::by_tile) &&
               bitmap_layout_of(bitmap_view(switcher)) == bitmap_layout::by_tile &&
               find_nth(bitmap_view(switcher), buf, pat_wildcard, 3) == buf.data() + pos_tail,
               "reuse build switches seamlessly between tile_layout and word_layout");
@@ -498,8 +498,8 @@ int main()
         big_buf[1024 * 20 + 100] = 0xDE;
         big_buf[1024 * 20 + 101] = 0xAD;
 
-        const bitmap_gram big_tm = bitmap_compiler::build(big_buf, 1024, match_mode::auto_select, bitmap_layout::by_tile);
-        const bitmap_gram big_wm = bitmap_compiler::build(big_buf, 1024, match_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram big_tm = bitmap_compiler::build(big_buf, 1024, simd_mode::auto_select, bitmap_layout::by_tile);
+        const bitmap_gram big_wm = bitmap_compiler::build(big_buf, 1024, simd_mode::auto_select, bitmap_layout::by_word);
 
         std::vector<const std::uint8_t*> mp_tm, mp_wm, mp_ref;
         search_bitmap(bitmap_view(big_tm), big_buf, max_pat, [&](const std::uint8_t* p) { mp_tm.push_back(p); return false; });
@@ -517,8 +517,8 @@ int main()
         big_buf[1024 * 150 + 512] = 0xFE;
         big_buf[1024 * 150 + 0] = 0xDE;
         big_buf[1024 * 150 + 1] = 0xAD;
-        const bitmap_gram over_tm = bitmap_compiler::build(big_buf, 1024, match_mode::auto_select, bitmap_layout::by_tile);
-        const bitmap_gram over_wm = bitmap_compiler::build(big_buf, 1024, match_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram over_tm = bitmap_compiler::build(big_buf, 1024, simd_mode::auto_select, bitmap_layout::by_tile);
+        const bitmap_gram over_wm = bitmap_compiler::build(big_buf, 1024, simd_mode::auto_select, bitmap_layout::by_word);
         const std::uint8_t* over_out = nullptr;
         check(search_bitmap(bitmap_view(over_tm), big_buf, over_pat) == big_buf.data() + big_buf.size() &&
               search_bitmap<word_layout>(bitmap_view(over_wm), big_buf, over_pat) == big_buf.data() + big_buf.size() &&
@@ -530,7 +530,7 @@ int main()
     // --- Test 14: 1:1 hex_match.hpp pipeline & 8-overload parity contracts ---
     {
         const std::string pat_call = "E8 ?? ?? ?? ?? 48 85 C0 74 05 DE";
-        const bitmap_gram wm = bitmap_compiler::build(buf, 4096, match_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram wm = bitmap_compiler::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word);
         const bitmap_gram_view wm_view = bitmap_view(wm);
 
         // 14a. Classic bool-returning overloads (pointer range & container range)
@@ -589,12 +589,12 @@ int main()
               search_bitmap(empty_view, buf, pat_call, as_relative{}) == buf.data() + pos_call + 5 + 0x20,
               "empty index falls back cleanly across bool, pointer, and result-spec overloads");
 
-        // 14e. Invalid / unsupported match_mode guard across tile_layout, word_layout, and 0-2-gram fallback
-        const auto bad_mode = static_cast<match_mode>(99);
+        // 14e. Invalid / unsupported simd_mode guard across tile_layout, word_layout, and 0-2-gram fallback
+        const auto bad_mode = static_cast<simd_mode>(99);
         check(search_bitmap(idx_view, buf, pat_wildcard, 1, bad_mode) == buf.data() + buf.size() &&
               search_bitmap<word_layout>(wm_view, buf, pat_wildcard, 1, bad_mode) == buf.data() + buf.size() &&
               search_bitmap(idx_view, buf, "48 ?? 8B ?? 57 ?? C3 ?? 90", 1, bad_mode) == buf.data() + buf.size(),
-              "invalid match_mode guarded uniformly across tile_layout, word_layout, and 0-2-gram fallback");
+              "invalid simd_mode guarded uniformly across tile_layout, word_layout, and 0-2-gram fallback");
     }
 
     // --- Test 15: Outer-loop cursor resumption on false-positive pages & cross-word run coalescing ---
@@ -621,8 +621,8 @@ int main()
         std::memcpy(cbuf.data() + hit_d, true_seq.data(), true_seq.size());
 
         const std::string pat_cur = "DE AD ?? BE EF ?? CA FE";
-        const bitmap_gram c_tm = bitmap_compiler::build(cbuf, 4096, match_mode::auto_select, bitmap_layout::by_tile);
-        const bitmap_gram c_wm = bitmap_compiler::build(cbuf, 4096, match_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram c_tm = bitmap_compiler::build(cbuf, 4096, simd_mode::auto_select, bitmap_layout::by_tile);
+        const bitmap_gram c_wm = bitmap_compiler::build(cbuf, 4096, simd_mode::auto_select, bitmap_layout::by_word);
         const bitmap_gram_view c_tm_view = bitmap_view(c_tm);
         const bitmap_gram_view c_wm_view = bitmap_view(c_wm);
 

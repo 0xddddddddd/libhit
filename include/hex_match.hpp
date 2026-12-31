@@ -81,19 +81,19 @@
 *         and can make cmpeq_mask64() return an all-ones bitmap (every byte in
 *         a block becomes a candidate) on repetitive data.
 *      6. Runtime CPU dispatch:
-*         When passing an explicit match_mode (sse41 / avx2 / avx512 / neon) to
+*         When passing an explicit simd_mode (sse41 / avx2 / avx512 / neon) to
 *         search_pattern(), it does NOT check ISA support automatically. Guard
 *         with details::cpu_ok<T>() (where T is details::sse41 / details::avx2 /
-*         details::avx512 / details::neon), or pass match_mode::auto_select.
+*         details::avx512 / details::neon), or pass simd_mode::auto_select.
 *         On ARM64, cpu_ok<details::neon>() is always true (NEON is mandatory);
 *         on ARM32, it checks Windows PF_ARM_NEON_INSTRUCTIONS_AVAILABLE or
 *         Linux getauxval(AT_HWCAP) & HWCAP_NEON.
 *      7. Build & macro notes:
 *         - Requires C++20 (/std:c++20 or -std=c++20).
-*         - `match_mode::avx512` exists only when HEXMATCH_HAS_AVX512 == 1.
+*         - `simd_mode::avx512` exists only when HEXMATCH_HAS_AVX512 == 1.
 *         - ARM/NEON: `HEXMATCH_ARCH_ARM64` / `HEXMATCH_ARCH_ARM32` detect the
 *           target architecture; `HEXMATCH_HAS_NEON` is enabled on ARM64 and
-*           when `__ARM_NEON` / `__ARM_NEON__` is defined. `match_mode::neon`
+*           when `__ARM_NEON` / `__ARM_NEON__` is defined. `simd_mode::neon`
 *           uses 16B `uint8x16_t` blocks with a 64B outer scan stride (no padding
 *           past `end` required; requires `(end - start) >= 64`, same as
 *           scalar/SSE2/SSE4.1).
@@ -126,29 +126,29 @@
 *        (`keyword` may be a hex string / std::string_view, std::vector<std::uint16_t>,
 *         or std::span<const std::uint16_t>; `range` is any contiguous trivially-copyable
 *         buffer such as a vector, array, span, string, or C array; `mode` defaults to
-*         match_mode::auto_select.)
+*         simd_mode::auto_select.)
 *
 *        1. Classic bool-returning overloads (false = found, true = not found / error):
 *           search_pattern(start, end, keyword, index, offset, size, type, address,
-*                          filter = {}, mode = match_mode::auto_select) -> bool
+*                          filter = {}, mode = simd_mode::auto_select) -> bool
 *           search_pattern(range, keyword, index, offset, size, type, address,
-*                          filter = {}, mode = match_mode::auto_select) -> bool
+*                          filter = {}, mode = simd_mode::auto_select) -> bool
 *
 *        2. Address/pointer-returning overloads (returns `last` / range end if not found):
 *           search_pattern(first, last, keyword, index = 1,
-*                          mode = match_mode::auto_select, filter = {}) -> T
+*                          mode = simd_mode::auto_select, filter = {}) -> T
 *           search_pattern(first, last, keyword, filter, index = 0,
-*                          mode = match_mode::auto_select) -> T
+*                          mode = simd_mode::auto_select) -> T
 *           search_pattern(range, keyword, index = 1,
-*                          mode = match_mode::auto_select, filter = {}) -> std::uint8_t*
+*                          mode = simd_mode::auto_select, filter = {}) -> std::uint8_t*
 *           search_pattern(range, keyword, filter, index = 0,
-*                          mode = match_mode::auto_select) -> std::uint8_t*
+*                          mode = simd_mode::auto_select) -> std::uint8_t*
 *
 *        3. Result-spec overloads (returns {} if not found, else resolve_result(hit, spec)):
 *           search_pattern(first, last, keyword, spec, index = 1,
-*                          mode = match_mode::auto_select)
+*                          mode = simd_mode::auto_select)
 *           search_pattern(range, keyword, spec, index = 1,
-*                          mode = match_mode::auto_select)
+*                          mode = simd_mode::auto_select)
 *
 *      Parameters:
 *        start/first : Start address (inclusive) of the readable scan range.
@@ -164,7 +164,7 @@
 *                      match_imm      -> result = (match + offset) + 5 + *(int32_t*)(match + offset + 1)
 *                      match_constant -> result = read<1/2/4/8 bytes>(match + offset)
 *        spec        : One of the as_* result specs above.
-*        mode        : match_mode::{auto_select, scalar, sse2, sse41, avx2, avx512, neon}.
+*        mode        : simd_mode::{auto_select, scalar, sse2, sse41, avx2, avx512, neon}.
 *        address     : Output reference (pointer or integer type).
 *        filter      : Optional callable returning bool (true = stop, false = continue):
 *                      bool(const std::uint8_t* pos, std::size_t nth),
@@ -192,7 +192,7 @@
 *      // 4. Pre-parse once and scan repeatedly with an explicit backend:
 *      std::vector<std::uint16_t> pattern;
 *      if (!parser_pattern("55 48 8B EC ?? ?? 57", pattern)) {
-*          auto* hit = search_pattern(buf, end, pattern, 1, match_mode::sse2);
+*          auto* hit = search_pattern(buf, end, pattern, 1, simd_mode::sse2);
 *          if (hit != end) {
 *              // Found at `hit`
 *          }
@@ -468,7 +468,7 @@ enum class resolve_type
     relative_value
 };
 
-enum class match_mode
+enum class simd_mode
 {
     auto_select,
     scalar,
@@ -921,25 +921,25 @@ namespace details
     template <> inline bool cpu_ok<avx512>() { return cpu_avx512(); }
     template <> inline bool cpu_ok<neon>() { return cpu_neon(); }
 
-    static inline match_mode detect_best_mode() noexcept
+    static inline simd_mode detect_best_mode() noexcept
     {
-        static const match_mode best = [] () noexcept {
+        static const simd_mode best = [] () noexcept {
 #if HEXMATCH_HAS_AVX512
-            if (cpu_ok<avx512>()) return match_mode::avx512;
+            if (cpu_ok<avx512>()) return simd_mode::avx512;
 #endif
 #if HEXMATCH_HAS_AVX2
-            if (cpu_ok<avx2>())   return match_mode::avx2;
+            if (cpu_ok<avx2>())   return simd_mode::avx2;
 #endif
 #if HEXMATCH_HAS_SSE41
-            if (cpu_ok<sse41>())  return match_mode::sse41;
+            if (cpu_ok<sse41>())  return simd_mode::sse41;
 #endif
 #if HEXMATCH_HAS_SSE2
-            if (cpu_ok<sse2>())   return match_mode::sse2;
+            if (cpu_ok<sse2>())   return simd_mode::sse2;
 #endif
 #if HEXMATCH_HAS_NEON
-            if (cpu_ok<neon>())   return match_mode::neon;
+            if (cpu_ok<neon>())   return simd_mode::neon;
 #endif
-            return match_mode::scalar;
+            return simd_mode::scalar;
         }();
         return best;
     }
@@ -2557,7 +2557,7 @@ tail:
                                 std::size_t offset,  // Byte offset from the match start
                                 std::size_t size,    // match_constant only: 1/2/4/8
                                 match_type type,     // match_constant / match_imm / match_address
-                                match_mode mode,     // auto_select / scalar / sse2 / sse41 / avx2 / avx512
+                                simd_mode mode,     // auto_select / scalar / sse2 / sse41 / avx2 / avx512
                                 R& address,          // Output: result value or address
                                 F&& filter           // Per-match callback
     )
@@ -2569,7 +2569,7 @@ tail:
             }
         }
 
-        if (mode == match_mode::auto_select) {
+        if (mode == simd_mode::auto_select) {
             mode = detect_best_mode();
         }
 
@@ -2581,21 +2581,21 @@ tail:
 
         switch (mode)
         {
-            case match_mode::scalar: return dispatch(std::type_identity<scalar>{});
+            case simd_mode::scalar: return dispatch(std::type_identity<scalar>{});
 #if HEXMATCH_HAS_SSE2
-            case match_mode::sse2:   return dispatch(std::type_identity<sse2>{});
+            case simd_mode::sse2:   return dispatch(std::type_identity<sse2>{});
 #endif
 #if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:  return dispatch(std::type_identity<sse41>{});
+            case simd_mode::sse41:  return dispatch(std::type_identity<sse41>{});
 #endif
 #if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:   return dispatch(std::type_identity<avx2>{});
+            case simd_mode::avx2:   return dispatch(std::type_identity<avx2>{});
 #endif
 #if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: return dispatch(std::type_identity<avx512>{});
+            case simd_mode::avx512: return dispatch(std::type_identity<avx512>{});
 #endif
 #if HEXMATCH_HAS_NEON
-            case match_mode::neon:   return dispatch(std::type_identity<neon>{});
+            case simd_mode::neon:   return dispatch(std::type_identity<neon>{});
 #endif
             default: break;
         }
@@ -2664,7 +2664,7 @@ static bool search_pattern(T start,                                   // Start a
                            match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
                            R& address,                                // Output address
                            F&& filter = details::filter_default{},    // Per-match callback, return true to stop
-                           match_mode mode = match_mode::auto_select  // Instruction set selection (defaults to runtime best)
+                           simd_mode mode = simd_mode::auto_select  // Instruction set selection (defaults to runtime best)
 )
 {
     return details::dispatch_search(details::to_byte_ptr(start),
@@ -2683,7 +2683,7 @@ static bool search_pattern(V&& range,                                 // Contigu
                            match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
                            R& address,                                // Output address
                            F&& filter = details::filter_default{},    // Per-match callback, return true to stop
-                           match_mode mode = match_mode::auto_select  // Instruction set selection (defaults to runtime best)
+                           simd_mode mode = simd_mode::auto_select  // Instruction set selection (defaults to runtime best)
 )
 {
     const auto bytes = details::to_byte_range(range);
@@ -2697,7 +2697,7 @@ static T search_pattern(T first,                                    // Start add
                         T last,                                     // End address/pointer of the scan range (exclusive)
                         const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                         std::size_t index = 1,                      // One-based match index (0 = let filter decide)
-                        match_mode mode = match_mode::auto_select,  // Instruction set selection (defaults to runtime best)
+                        simd_mode mode = simd_mode::auto_select,  // Instruction set selection (defaults to runtime best)
                         F&& filter = details::filter_default{}      // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
@@ -2718,7 +2718,7 @@ static T search_pattern(T first,                                    // Start add
                         const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                         F&& filter,                                 // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                         std::size_t index = 0,                      // Defaults to index = 0 so filter controls termination
-                        match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                        simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
     return search_pattern(first, last, keyword, index, mode, std::forward<F>(filter));
@@ -2729,7 +2729,7 @@ template <typename V, typename K = std::string_view, typename F = details::filte
 static auto search_pattern(V&& range,                               // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
                            const K& keyword,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                            std::size_t index = 1,                   // One-based match index (0 = let filter decide)
-                           match_mode mode = match_mode::auto_select, // Instruction set selection (defaults to runtime best)
+                           simd_mode mode = simd_mode::auto_select, // Instruction set selection (defaults to runtime best)
                            F&& filter = details::filter_default{}   // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
@@ -2743,7 +2743,7 @@ static auto search_pattern(V&& range,                               // Contiguou
                            const K& keyword,                        // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                            F&& filter,                              // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                            std::size_t index = 0,                   // Defaults to index = 0 so filter controls termination
-                           match_mode mode = match_mode::auto_select // Instruction set selection (defaults to runtime best)
+                           simd_mode mode = simd_mode::auto_select // Instruction set selection (defaults to runtime best)
 )
 {
     const auto bytes = details::to_byte_range(range);
@@ -2757,7 +2757,7 @@ static auto search_pattern(T first,
                            const K& keyword,
                            const S& spec,
                            std::size_t index = 1,
-                           match_mode mode = match_mode::auto_select)
+                           simd_mode mode = simd_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
     const auto hit = search_pattern(first, last, keyword, index, mode);
@@ -2774,7 +2774,7 @@ static auto search_pattern(V&& range,
                            const K& keyword,
                            const S& spec,
                            std::size_t index = 1,
-                           match_mode mode = match_mode::auto_select)
+                           simd_mode mode = simd_mode::auto_select)
     -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
     const auto bytes = details::to_byte_range(range);

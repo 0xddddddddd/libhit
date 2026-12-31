@@ -18,16 +18,16 @@ namespace
     int g_passed = 0;
     int g_failed = 0;
 
-    const char* mode_name(match_mode m) noexcept
+    const char* mode_name(simd_mode m) noexcept
     {
         switch (m) {
-            case match_mode::auto_select: return "auto_select";
-            case match_mode::scalar:      return "scalar";
-            case match_mode::sse2:        return "sse2";
-            case match_mode::sse41:       return "sse41";
-            case match_mode::avx2:        return "avx2";
-            case match_mode::avx512:      return "avx512";
-            case match_mode::neon:        return "neon";
+            case simd_mode::auto_select: return "auto_select";
+            case simd_mode::scalar:      return "scalar";
+            case simd_mode::sse2:        return "sse2";
+            case simd_mode::sse41:       return "sse41";
+            case simd_mode::avx2:        return "avx2";
+            case simd_mode::avx512:      return "avx512";
+            case simd_mode::neon:        return "neon";
         }
         return "unknown";
     }
@@ -187,7 +187,7 @@ int main()
               << "+------------------------------------------------------------------------------+\n"
               << "  Scan range : " << TestFixture::kScanSize << " bytes (+ "
               << TestFixture::kPadSize << " bytes SIMD tail pad)\n"
-              << "  Best ISA   : match_mode::" << mode_name(details::detect_best_mode()) << "\n";
+              << "  Best ISA   : simd_mode::" << mode_name(details::detect_best_mode()) << "\n";
 
     // -------------------------------------------------------------------------
     print_section("1. Pattern Parsing (parser_pattern)");
@@ -225,7 +225,7 @@ int main()
         std::uintptr_t target = 0;
         check("match_imm (rel32 target, sse2)",
               !search_pattern(begin, end, pat_call, 1, 0, 0, match_imm, target,
-                              details::filter_default{}, match_mode::sse2) &&
+                              details::filter_default{}, simd_mode::sse2) &&
               target == reinterpret_cast<std::uintptr_t>(begin + TestFixture::kCallTarget));
 
         std::uint8_t c1 = 0;
@@ -259,32 +259,32 @@ int main()
         void* p_scalar = nullptr;
         check("pre-parsed vector (scalar)",
               !search_pattern(begin, end, pre, 1, 0, 0,
-                              match_address, p_scalar, details::filter_default{}, match_mode::scalar) &&
+                              match_address, p_scalar, details::filter_default{}, simd_mode::scalar) &&
               p_scalar == begin + TestFixture::kNearEnd);
 
         void* p_sse2 = nullptr;
         check("pre-parsed std::span (sse2)",
               !search_pattern(begin, end, pre_span, 1, 0, 0,
-                              match_address, p_sse2, nullptr, match_mode::sse2) &&
+                              match_address, p_sse2, nullptr, simd_mode::sse2) &&
               p_sse2 == p_scalar);
 
-        auto verify_mode = [&](match_mode m) {
+        auto verify_mode = [&](simd_mode m) {
             auto* hit = search_pattern(begin, end, pat_call, 2, m);
             return check(mode_name(m), hit == begin + TestFixture::kCallOff2, hex_offset_str(begin, hit));
         };
 
-        verify_mode(match_mode::auto_select);
-        verify_mode(match_mode::scalar);
+        verify_mode(simd_mode::auto_select);
+        verify_mode(simd_mode::scalar);
 #if HEXMATCH_HAS_SSE2
-        verify_mode(match_mode::sse2);
+        verify_mode(simd_mode::sse2);
 #endif
-        if (details::cpu_ok<details::sse41>()) verify_mode(match_mode::sse41);
-        if (details::cpu_ok<details::avx2>())  verify_mode(match_mode::avx2);
+        if (details::cpu_ok<details::sse41>()) verify_mode(simd_mode::sse41);
+        if (details::cpu_ok<details::avx2>())  verify_mode(simd_mode::avx2);
 #if HEXMATCH_HAS_AVX512
-        if (details::cpu_ok<details::avx512>()) verify_mode(match_mode::avx512);
+        if (details::cpu_ok<details::avx512>()) verify_mode(simd_mode::avx512);
 #endif
 #if HEXMATCH_HAS_NEON
-        if (details::cpu_ok<details::neon>()) verify_mode(match_mode::neon);
+        if (details::cpu_ok<details::neon>()) verify_mode(simd_mode::neon);
 #endif
     }
 
@@ -314,7 +314,7 @@ int main()
 
         check("miss returns last (const)", search_pattern(cbegin, cend, pat_miss) == cend);
 
-        check("explicit index & mode", search_pattern(cbegin, cend, pat_call, 2, match_mode::sse2) == cbegin + TestFixture::kCallOff2);
+        check("explicit index & mode", search_pattern(cbegin, cend, pat_call, 2, simd_mode::sse2) == cbegin + TestFixture::kCallOff2);
     }
 
     // -------------------------------------------------------------------------
@@ -334,13 +334,13 @@ int main()
         check("2-arg lambda (stop on #2)", h_2arg == begin + TestFixture::kCallOff2);
 
         auto h_oc = search_pattern(begin, end, pat_call,
-                                   0, match_mode::sse2,
+                                   0, simd_mode::sse2,
                                    [](const std::uint8_t*, std::size_t nth) { return nth == 2; });
         check("index/mode then callback", h_oc == begin + TestFixture::kCallOff2);
 
         auto h_co = search_pattern(begin, end, pat_call,
                                    [](const std::uint8_t*, std::size_t nth) { return nth == 2; },
-                                   0, match_mode::sse2);
+                                   0, simd_mode::sse2);
         check("callback then index/mode", h_co == begin + TestFixture::kCallOff2);
 
         static auto fn1 = +[](const std::uint8_t* p) -> bool { return p[0] == 0xE8; };
@@ -370,7 +370,7 @@ int main()
               }) == begin + TestFixture::kCallOff2);
 
         check("nullptr filter with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, nullptr) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, nullptr) == begin + TestFixture::kCallOff2);
 
         bool (*null_fn1)(const std::uint8_t*) = nullptr;
         bool (*null_fn2)(const std::uint8_t*, std::size_t) = nullptr;
@@ -378,15 +378,15 @@ int main()
         bool (*null_off2)(std::ptrdiff_t, std::size_t) = nullptr;
         std::function<bool(const std::uint8_t*, std::size_t)> empty_stdfn;
         check("null function pointer (ptr, 1-arg) with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_fn1) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, null_fn1) == begin + TestFixture::kCallOff2);
         check("null function pointer (ptr, 2-arg) with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_fn2) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, null_fn2) == begin + TestFixture::kCallOff2);
         check("null function pointer (off, 1-arg) with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_off1) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, null_off1) == begin + TestFixture::kCallOff2);
         check("null function pointer (off, 2-arg) with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, null_off2) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, null_off2) == begin + TestFixture::kCallOff2);
         check("empty std::function with index=2",
-              search_pattern(begin, end, pat_call, 2, match_mode::auto_select, empty_stdfn) == begin + TestFixture::kCallOff2);
+              search_pattern(begin, end, pat_call, 2, simd_mode::auto_select, empty_stdfn) == begin + TestFixture::kCallOff2);
     }
 
     // -------------------------------------------------------------------------
@@ -396,7 +396,7 @@ int main()
         std::vector<std::uint8_t> vec(fx.mem.begin(), fx.mem.end());
         const auto& cvec = vec;
         auto hv = search_pattern(vec, pat_call);
-        auto hcv = search_pattern(cvec, pat_call, 2, match_mode::sse2);
+        auto hcv = search_pattern(cvec, pat_call, 2, simd_mode::sse2);
         static_assert(std::is_same_v<decltype(hv), std::uint8_t*>);
         static_assert(std::is_same_v<decltype(hcv), std::uint8_t*>);
         check("std::vector<std::uint8_t>", hv == vec.data() + TestFixture::kCallOff1);
@@ -416,7 +416,7 @@ int main()
 
         // Nibble wildcard pattern over container
         check("nibble wildcard '5? ?9 A5 0F'",
-              search_pattern(fx.mem, "5? ?9 A5 0F", 1, match_mode::scalar) == fx.mem.data() + TestFixture::kNibbleOff);
+              search_pattern(fx.mem, "5? ?9 A5 0F", 1, simd_mode::scalar) == fx.mem.data() + TestFixture::kNibbleOff);
 
         // std::string & std::string_view buffer
         std::string str_buf(reinterpret_cast<const char*>(fx.mem.data()), fx.mem.size());

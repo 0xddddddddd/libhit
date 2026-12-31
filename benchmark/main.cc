@@ -122,7 +122,7 @@ namespace
             std::size_t& cached_size = (layout == bitmap_layout::by_tile) ? tile_bitmap_size : word_bitmap_size;
             bitmap_gram& cached_bmp  = (layout == bitmap_layout::by_tile) ? tile_bitmap : word_bitmap;
             if (cached_size != buf_size) {
-                bitmap_compiler::build(cached_bmp, buf.data(), buf_size, 4096, match_mode::auto_select, layout);
+                bitmap_compiler::build(cached_bmp, buf.data(), buf_size, 4096, simd_mode::auto_select, layout);
                 cached_size = buf_size;
             }
             return bitmap_view(cached_bmp);
@@ -154,25 +154,25 @@ namespace
         b->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
     }
 
-    bool is_libhit_mode_supported(match_mode mode) noexcept
+    bool is_libhit_mode_supported(simd_mode mode) noexcept
     {
         switch (mode) {
-            case match_mode::auto_select: return true;
-            case match_mode::scalar:      return true;
+            case simd_mode::auto_select: return true;
+            case simd_mode::scalar:      return true;
 #if HEXMATCH_HAS_SSE2
-            case match_mode::sse2:        return details::cpu_ok<details::sse2>();
+            case simd_mode::sse2:        return details::cpu_ok<details::sse2>();
 #endif
 #if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:       return details::cpu_ok<details::sse41>();
+            case simd_mode::sse41:       return details::cpu_ok<details::sse41>();
 #endif
 #if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:        return details::cpu_ok<details::avx2>();
+            case simd_mode::avx2:        return details::cpu_ok<details::avx2>();
 #endif
 #if HEXMATCH_HAS_AVX512
-            case match_mode::avx512:      return details::cpu_ok<details::avx512>();
+            case simd_mode::avx512:      return details::cpu_ok<details::avx512>();
 #endif
 #if HEXMATCH_HAS_NEON
-            case match_mode::neon:        return details::cpu_ok<details::neon>();
+            case simd_mode::neon:        return details::cpu_ok<details::neon>();
 #endif
             default:                      return false;
         }
@@ -215,7 +215,7 @@ namespace
     // -----------------------------
     // libhit (hex_match.hpp)
     // -----------------------------
-    template <match_mode Mode, bool Exact>
+    template <simd_mode Mode, bool Exact>
     void BM_libhit(benchmark::State& state)
     {
         if (!is_libhit_mode_supported(Mode)) {
@@ -253,7 +253,7 @@ namespace
     // -----------------------------
     // libhit bitmap index (hex_bitmap.hpp)
     // -----------------------------
-    template <typename Layout, match_mode Mode, bool Exact>
+    template <typename Layout, simd_mode Mode, bool Exact>
     void BM_libhit_bitmap(benchmark::State& state)
     {
         if (!is_libhit_mode_supported(Mode)) {
@@ -483,16 +483,16 @@ namespace
         return oss.str();
     }
 
-    const char* libhit_mode_name(match_mode mode) noexcept
+    const char* libhit_mode_name(simd_mode mode) noexcept
     {
         switch (mode) {
-            case match_mode::auto_select: return "auto";
-            case match_mode::scalar:      return "scalar";
-            case match_mode::sse2:        return "sse2";
-            case match_mode::sse41:       return "sse41";
-            case match_mode::avx2:        return "avx2";
-            case match_mode::avx512:      return "avx512";
-            case match_mode::neon:        return "neon";
+            case simd_mode::auto_select: return "auto";
+            case simd_mode::scalar:      return "scalar";
+            case simd_mode::sse2:        return "sse2";
+            case simd_mode::sse41:       return "sse41";
+            case simd_mode::avx2:        return "avx2";
+            case simd_mode::avx512:      return "avx512";
+            case simd_mode::neon:        return "neon";
             default:                      return "unknown";
         }
     }
@@ -809,28 +809,28 @@ namespace
 // =========================================================================
 // Wildcard signature benchmarks
 // =========================================================================
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::auto_select, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::auto_select, false)
     ->Name("wildcard/libhit/auto")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::scalar, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::scalar, false)
     ->Name("wildcard/libhit/scalar")->Apply(apply_compare_args);
 #if HEXMATCH_HAS_SSE2
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::sse2, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::sse2, false)
     ->Name("wildcard/libhit/sse2")->Apply(apply_compare_args);
 #endif
 #if HEXMATCH_HAS_SSE41
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::sse41, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::sse41, false)
     ->Name("wildcard/libhit/sse41")->Apply(apply_compare_args);
 #endif
 #if HEXMATCH_HAS_AVX2
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::avx2, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::avx2, false)
     ->Name("wildcard/libhit/avx2")->Apply(apply_compare_args);
 #endif
 #if LIBHIT_BENCHMARK_ENABLE_AVX512 && HEXMATCH_HAS_AVX512
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::avx512, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::avx512, false)
     ->Name("wildcard/libhit/avx512")->Apply(apply_compare_args);
 #endif
 #if HEXMATCH_HAS_NEON
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::neon, false)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::neon, false)
     ->Name("wildcard/libhit/neon")->Apply(apply_compare_args);
 #endif
 
@@ -858,28 +858,28 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Neon, false)
 BENCHMARK(BM_std_search_wildcard)
     ->Name("wildcard/std_search")->Apply(apply_compare_args);
 
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, match_mode::auto_select, false)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, false)
     ->Name("wildcard/bitmap/tile")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, match_mode::auto_select, false)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, simd_mode::auto_select, false)
     ->Name("wildcard/bitmap/word")->Apply(apply_compare_args);
 
 // =========================================================================
 // Exact bytes benchmarks (allows STL vectorized std::search fast path)
 // =========================================================================
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::auto_select, true)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::auto_select, true)
     ->Name("exact/libhit/auto")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::scalar, true)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::scalar, true)
     ->Name("exact/libhit/scalar")->Apply(apply_compare_args);
 #if HEXMATCH_HAS_AVX2
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::avx2, true)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::avx2, true)
     ->Name("exact/libhit/avx2")->Apply(apply_compare_args);
 #endif
 #if LIBHIT_BENCHMARK_ENABLE_AVX512 && HEXMATCH_HAS_AVX512
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::avx512, true)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::avx512, true)
     ->Name("exact/libhit/avx512")->Apply(apply_compare_args);
 #endif
 #if HEXMATCH_HAS_NEON
-BENCHMARK_TEMPLATE(BM_libhit, match_mode::neon, true)
+BENCHMARK_TEMPLATE(BM_libhit, simd_mode::neon, true)
     ->Name("exact/libhit/neon")->Apply(apply_compare_args);
 #endif
 
@@ -888,9 +888,9 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Auto, true)
 BENCHMARK(BM_std_search_exact)
     ->Name("exact/std_search")->Apply(apply_compare_args);
 
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, match_mode::auto_select, true)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, true)
     ->Name("exact/bitmap/tile")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, match_mode::auto_select, true)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, simd_mode::auto_select, true)
     ->Name("exact/bitmap/word")->Apply(apply_compare_args);
 
 int main(int argc, char** argv)

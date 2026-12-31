@@ -573,7 +573,7 @@ namespace details
                                 std::size_t offset,
                                 std::size_t size,
                                 match_type type,
-                                match_mode mode,
+                                simd_mode mode,
                                 R& address,
                                 Filter&& filter
     )
@@ -601,7 +601,7 @@ namespace details
         if (std::ranges::count_if(pattern, details::is_anchor) < 2)
             return true;
 
-        if (mode == match_mode::auto_select)
+        if (mode == simd_mode::auto_select)
             mode = details::detect_best_mode();
 
         auto dispatch = [&]<typename T>(std::type_identity<T>) -> bool
@@ -632,21 +632,21 @@ namespace details
 
         switch (mode)
         {
-            case match_mode::scalar: return dispatch(std::type_identity<details::scalar>{});
+            case simd_mode::scalar: return dispatch(std::type_identity<details::scalar>{});
 #if HEXMATCH_HAS_SSE2
-            case match_mode::sse2:   return dispatch(std::type_identity<details::sse2>{});
+            case simd_mode::sse2:   return dispatch(std::type_identity<details::sse2>{});
 #endif
 #if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:  return dispatch(std::type_identity<details::sse41>{});
+            case simd_mode::sse41:  return dispatch(std::type_identity<details::sse41>{});
 #endif
 #if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:   return dispatch(std::type_identity<details::avx2>{});
+            case simd_mode::avx2:   return dispatch(std::type_identity<details::avx2>{});
 #endif
 #if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: return dispatch(std::type_identity<details::avx512>{});
+            case simd_mode::avx512: return dispatch(std::type_identity<details::avx512>{});
 #endif
 #if HEXMATCH_HAS_NEON
-            case match_mode::neon:   return dispatch(std::type_identity<details::neon>{});
+            case simd_mode::neon:   return dispatch(std::type_identity<details::neon>{});
 #endif
             default: break;
         }
@@ -667,7 +667,7 @@ inline bool search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           match_type type,                            // How to interpret the match: constant value / rel32 call-jmp target / raw address
                           R& address,                                 // Output address
                           F&& filter = details::filter_default{},     // Per-match callback, return true to stop
-                          match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
     return details::dispatch_search<L>(view,
@@ -688,7 +688,7 @@ inline bool search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           match_type type,                            // How to interpret the match: constant value / rel32 call-jmp target / raw address
                           R& address,                                 // Output address
                           F&& filter = details::filter_default{},     // Per-match callback, return true to stop
-                          match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
     auto bytes = details::to_byte_range(range);
@@ -705,7 +705,7 @@ inline T search_bitmap(const bitmap_gram_view& view,                  // Prebuil
                        T last,                                        // End address/pointer of the scan range (exclusive)
                        const K& keyword,                              // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                        std::size_t index = 1,                         // One-based match index (0 = let filter decide)
-                       match_mode mode = match_mode::auto_select,     // Instruction set selection (defaults to runtime best)
+                       simd_mode mode = simd_mode::auto_select,     // Instruction set selection (defaults to runtime best)
                        F&& filter = details::filter_default{}         // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
@@ -727,7 +727,7 @@ inline T search_bitmap(const bitmap_gram_view& view,                  // Prebuil
                        const K& keyword,                              // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                        F&& filter,                                    // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                        std::size_t index = 0,                         // Defaults to index = 0 so filter controls termination
-                       match_mode mode = match_mode::auto_select      // Instruction set selection (defaults to runtime best)
+                       simd_mode mode = simd_mode::auto_select      // Instruction set selection (defaults to runtime best)
 )
 {
     return search_bitmap<L>(view, first, last, keyword, index, mode,
@@ -740,7 +740,7 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           V&& range,                                  // Contiguous trivially-copyable buffer (vector/array/span/string/C-array)
                           const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                           std::size_t index = 1,                      // One-based match index (0 = let filter decide)
-                          match_mode mode = match_mode::auto_select,  // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select,  // Instruction set selection (defaults to runtime best)
                           F&& filter = details::filter_default{}      // Optional bool(const uint8_t*) or bool(const uint8_t*, size_t)
 )
 {
@@ -756,7 +756,7 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                           F&& filter,                                 // bool(const uint8_t*) or bool(const uint8_t*, size_t)
                           std::size_t index = 0,                      // Defaults to index = 0 so filter controls termination
-                          match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 {
     auto bytes = details::to_byte_range(range);
@@ -772,7 +772,7 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                           const S& spec,                              // Result extractor (as_relative / as_value / as_offset / as_relative_value)
                           std::size_t index = 1,                      // One-based match index
-                          match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {
@@ -789,7 +789,7 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
                           const K& keyword,                           // Hex string, std::vector<uint16_t>, or std::span<const uint16_t>
                           const S& spec,                              // Result extractor (as_relative / as_value / as_offset / as_relative_value)
                           std::size_t index = 1,                      // One-based match index
-                          match_mode mode = match_mode::auto_select   // Instruction set selection (defaults to runtime best)
+                          simd_mode mode = simd_mode::auto_select   // Instruction set selection (defaults to runtime best)
 )
 -> decltype(resolve_result(std::declval<const std::uint8_t*>(), spec))
 {

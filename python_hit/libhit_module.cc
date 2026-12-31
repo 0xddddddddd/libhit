@@ -74,30 +74,30 @@ namespace
         }
     };
 
-    static bool validate_mode(int raw_mode, match_mode& out)
+    static bool validate_mode(int raw_mode, simd_mode& out)
     {
-        const auto mode = static_cast<match_mode>(raw_mode);
-        const auto effective = (mode == match_mode::auto_select)
+        const auto mode = static_cast<simd_mode>(raw_mode);
+        const auto effective = (mode == simd_mode::auto_select)
             ? details::detect_best_mode()
             : mode;
 
         bool ok = false;
         switch (effective) {
-            case match_mode::scalar: ok = true; break;
+            case simd_mode::scalar: ok = true; break;
 #if HEXMATCH_HAS_SSE2
-            case match_mode::sse2:   ok = details::cpu_ok<details::sse2>(); break;
+            case simd_mode::sse2:   ok = details::cpu_ok<details::sse2>(); break;
 #endif
 #if HEXMATCH_HAS_SSE41
-            case match_mode::sse41:  ok = details::cpu_ok<details::sse41>(); break;
+            case simd_mode::sse41:  ok = details::cpu_ok<details::sse41>(); break;
 #endif
 #if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:   ok = details::cpu_ok<details::avx2>(); break;
+            case simd_mode::avx2:   ok = details::cpu_ok<details::avx2>(); break;
 #endif
 #if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: ok = details::cpu_ok<details::avx512>(); break;
+            case simd_mode::avx512: ok = details::cpu_ok<details::avx512>(); break;
 #endif
 #if HEXMATCH_HAS_NEON
-            case match_mode::neon:   ok = details::cpu_ok<details::neon>(); break;
+            case simd_mode::neon:   ok = details::cpu_ok<details::neon>(); break;
 #endif
             default:
                 PyErr_SetString(PyExc_ValueError, "invalid match mode");
@@ -120,7 +120,7 @@ namespace
         const char* pat = nullptr;
         Py_ssize_t pat_len = 0;
         PyObject* index_obj = Py_None;
-        int raw_mode = static_cast<int>(match_mode::auto_select);
+        int raw_mode = static_cast<int>(simd_mode::auto_select);
         PyObject* filter_obj = Py_None;
 
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "y*s#|OiO", const_cast<char**>(kwlist),
@@ -134,7 +134,7 @@ namespace
             return nullptr;
         }
 
-        match_mode mode = match_mode::auto_select;
+        simd_mode mode = simd_mode::auto_select;
         if (!validate_mode(raw_mode, mode)) {
             PyBuffer_Release(&view);
             return nullptr;
@@ -190,7 +190,7 @@ namespace
         Py_ssize_t size_raw = 0;
         int raw_type = static_cast<int>(match_address);
         PyObject* filter_obj = Py_None;
-        int raw_mode = static_cast<int>(match_mode::auto_select);
+        int raw_mode = static_cast<int>(simd_mode::auto_select);
 
         if (!PyArg_ParseTupleAndKeywords(args, kwargs, "OOs#|OnniOi", const_cast<char**>(kwlist),
                                          &start_obj, &end_obj, &pat, &pat_len, &index_obj,
@@ -245,7 +245,7 @@ namespace
             return nullptr;
         }
 
-        match_mode mode = match_mode::auto_select;
+        simd_mode mode = simd_mode::auto_select;
         if (!validate_mode(raw_mode, mode)) {
             return nullptr;
         }
@@ -669,22 +669,22 @@ PyMODINIT_FUNC PyInit_libhit(void)
     if (!add_int_const(m, "match_constant", static_cast<long>(match_constant)) ||
         !add_int_const(m, "match_imm", static_cast<long>(match_imm)) ||
         !add_int_const(m, "match_address", static_cast<long>(match_address)) ||
-        !add_int_const(m, "auto", static_cast<long>(match_mode::auto_select)) ||
-        !add_int_const(m, "scalar", static_cast<long>(match_mode::scalar))
+        !add_int_const(m, "auto", static_cast<long>(simd_mode::auto_select)) ||
+        !add_int_const(m, "scalar", static_cast<long>(simd_mode::scalar))
 #if HEXMATCH_HAS_SSE2
-        || !add_int_const(m, "sse2", static_cast<long>(match_mode::sse2))
+        || !add_int_const(m, "sse2", static_cast<long>(simd_mode::sse2))
 #endif
 #if HEXMATCH_HAS_SSE41
-        || !add_int_const(m, "sse41", static_cast<long>(match_mode::sse41))
+        || !add_int_const(m, "sse41", static_cast<long>(simd_mode::sse41))
 #endif
 #if HEXMATCH_HAS_AVX2
-        || !add_int_const(m, "avx2", static_cast<long>(match_mode::avx2))
+        || !add_int_const(m, "avx2", static_cast<long>(simd_mode::avx2))
 #endif
 #if HEXMATCH_HAS_AVX512
-        || !add_int_const(m, "avx512", static_cast<long>(match_mode::avx512))
+        || !add_int_const(m, "avx512", static_cast<long>(simd_mode::avx512))
 #endif
 #if HEXMATCH_HAS_NEON
-        || !add_int_const(m, "neon", static_cast<long>(match_mode::neon))
+        || !add_int_const(m, "neon", static_cast<long>(simd_mode::neon))
 #endif
         ) {
         Py_DECREF(m);

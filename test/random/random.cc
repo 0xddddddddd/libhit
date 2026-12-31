@@ -138,7 +138,7 @@ int main()
                                            v.pattern,
                                            1, 0, 0, match_address, result,
                                            details::filter_default{},
-                                           match_mode::sse2);
+                                           simd_mode::sse2);
 
         const auto t1 = std::chrono::steady_clock::now();
 

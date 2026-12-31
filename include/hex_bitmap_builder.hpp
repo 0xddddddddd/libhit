@@ -15,7 +15,7 @@
 * Zero <thread> dependency, zero 512 MiB partition pool, zero intermediate copies:
 *   - Fixed 512 KiB scratch (`s8[8 * 65536]`) for ANY input size (1 MiB ~ multi-GiB).
 *   - Reuses hex_match.hpp's `details::simd_traits<T>` (`scalar` / `sse2` / `avx2` /
-*     `avx512` / `neon`) and dispatches once at the entry point via `match_mode`.
+*     `avx512` / `neon`) and dispatches once at the entry point via `simd_mode`.
 *   - Unified templates eliminate duplication across:
 *       * `zero_traits<T>`          : 4x unrolled SIMD zeroing (64B/128B/256B) & scalar specialization
 *       * `endian_traits<E>`        : Extracts 8 2-gram keys/word via `std::endian` (in hex_bitmap.hpp)
@@ -73,8 +73,8 @@
 *   bitmap_gram idx{};
 *   bitmap_compiler::build_into(idx, buf, dst_ptr, need, 4096);
 *
-*   // 2. Owned build (reuses `idx`'s buffer across rebuilds; optional match_mode):
-*   bitmap_compiler::build(idx, buf, 4096, match_mode::auto_select);
+*   // 2. Owned build (reuses `idx`'s buffer across rebuilds; optional simd_mode):
+*   bitmap_compiler::build(idx, buf, 4096, simd_mode::auto_select);
 *
 *   // 3. Streaming file build (fixed 1 MiB RAM for by_word, <= 33 MiB for by_tile):
 *   bitmap_compiler::build_to_file(buf, "module.hitidx", 4096);
@@ -954,9 +954,9 @@ namespace details
     }
 
     template <typename F>
-    static inline bool dispatch_mode(match_mode mode, F&& func)
+    static inline bool dispatch_mode(simd_mode mode, F&& func)
     {
-        if (mode == match_mode::auto_select)
+        if (mode == simd_mode::auto_select)
             mode = details::detect_best_mode();
 
         auto dispatch = [&]<typename T>(std::type_identity<T>) -> bool
@@ -969,19 +969,19 @@ namespace details
 
         switch (mode)
         {
-            case match_mode::scalar: return dispatch(std::type_identity<details::scalar>{});
+            case simd_mode::scalar: return dispatch(std::type_identity<details::scalar>{});
 #if HEXMATCH_HAS_SSE2
-            case match_mode::sse2:   return dispatch(std::type_identity<details::sse2>{});
-            case match_mode::sse41:  return dispatch(std::type_identity<details::sse2>{});
+            case simd_mode::sse2:   return dispatch(std::type_identity<details::sse2>{});
+            case simd_mode::sse41:  return dispatch(std::type_identity<details::sse2>{});
 #endif
 #if HEXMATCH_HAS_AVX2
-            case match_mode::avx2:   return dispatch(std::type_identity<details::avx2>{});
+            case simd_mode::avx2:   return dispatch(std::type_identity<details::avx2>{});
 #endif
 #if HEXMATCH_HAS_AVX512
-            case match_mode::avx512: return dispatch(std::type_identity<details::avx512>{});
+            case simd_mode::avx512: return dispatch(std::type_identity<details::avx512>{});
 #endif
 #if HEXMATCH_HAS_NEON
-            case match_mode::neon:   return dispatch(std::type_identity<details::neon>{});
+            case simd_mode::neon:   return dispatch(std::type_identity<details::neon>{});
 #endif
             default: return false;
         }
@@ -993,7 +993,7 @@ namespace details
                                               std::size_t dst_size,
                                               std::size_t page_size,
                                               bool nt_stream,
-                                              match_mode mode,
+                                              simd_mode mode,
                                               bitmap_layout layout)
     {
         build_input ctx{};
@@ -1036,7 +1036,7 @@ namespace details
     static inline bitmap_buffer build_buffer_impl(const void* data,
                                                   std::size_t size,
                                                   std::size_t page_size,
-                                                  match_mode mode,
+                                                  simd_mode mode,
                                                   bitmap_layout layout,
                                                   std::unique_ptr<std::uint8_t[]> reuse_buf = nullptr,
                                                   std::size_t reuse_cap = 0)
@@ -1086,7 +1086,7 @@ namespace details
                                           std::size_t size,
                                           const std::filesystem::path& path,
                                           std::size_t page_size,
-                                          match_mode mode,
+                                          simd_mode mode,
                                           bitmap_layout layout)
     {
         build_input ctx{};
@@ -1099,29 +1099,34 @@ namespace details
         if (!compute_total_payload(ctx, total_payload))
             return false;
 
-        try {
+        try
+        {
             std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
 
             if (!ofs)
                 return false;
 
             auto word_buf = std::make_unique_for_overwrite<std::uint64_t[]>(buckets);
+
             file_sink sink{ ofs, word_buf.get(), 0 };
-            bool ok = dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
+
+            if (!dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
             {
                 return build_index<T>(ctx, total_payload, layout, sink);
-            });
-
-            if (!ok)
+            }))
+            {
                 return false;
+            }
 
             ofs.flush();
 
             return static_cast<bool>(ofs);
         }
-        catch (const std::bad_alloc&) {
-            return false;
+        catch (const std::bad_alloc&)
+        {
+
         }
+        return false;
     }
 } // namespace details
 
@@ -1139,7 +1144,7 @@ struct bitmap_compiler
                                   void* dst,
                                   std::size_t dst_size,
                                   std::size_t page_size = 4096,
-                                  match_mode mode = match_mode::auto_select,
+                                  simd_mode mode = simd_mode::auto_select,
                                   bitmap_layout layout = bitmap_layout::by_tile)
     {
         return details::build_into_impl(data, size, dst, dst_size, page_size, false, mode, layout);
@@ -1152,7 +1157,7 @@ struct bitmap_compiler
                            void* dst,
                            std::size_t dst_size,
                            std::size_t page_size = 4096,
-                           match_mode mode = match_mode::auto_select,
+                           simd_mode mode = simd_mode::auto_select,
                            bitmap_layout layout = bitmap_layout::by_tile)
     {
         std::size_t written = build_into(data, size, dst, dst_size, page_size, mode, layout);
@@ -1173,7 +1178,7 @@ struct bitmap_compiler
                            void* dst,
                            std::size_t dst_size,
                            std::size_t page_size = 4096,
-                           match_mode mode = match_mode::auto_select,
+                           simd_mode mode = simd_mode::auto_select,
                            bitmap_layout layout = bitmap_layout::by_tile)
     {
         auto bytes = details::to_byte_range(range);
@@ -1183,7 +1188,7 @@ struct bitmap_compiler
     static bitmap_buffer build_buffer(const void* data,
                                       std::size_t size,
                                       std::size_t page_size = 4096,
-                                      match_mode mode = match_mode::auto_select,
+                                      simd_mode mode = simd_mode::auto_select,
                                       bitmap_layout layout = bitmap_layout::by_tile)
     {
         return details::build_buffer_impl(data, size, page_size, mode, layout);
@@ -1193,7 +1198,7 @@ struct bitmap_compiler
         requires details::is_container_buffer_v<V>
     static bitmap_buffer build_buffer(const V& range,
                                       std::size_t page_size = 4096,
-                                      match_mode mode = match_mode::auto_select,
+                                      simd_mode mode = simd_mode::auto_select,
                                       bitmap_layout layout = bitmap_layout::by_tile)
     {
         auto bytes = details::to_byte_range(range);
@@ -1205,7 +1210,7 @@ struct bitmap_compiler
                       const void* data,
                       std::size_t size,
                       std::size_t page_size = 4096,
-                      match_mode mode = match_mode::auto_select,
+                      simd_mode mode = simd_mode::auto_select,
                       bitmap_layout layout = bitmap_layout::by_tile)
     {
         std::size_t reuse_cap = 0;
@@ -1226,7 +1231,7 @@ struct bitmap_compiler
     static bool build(bitmap_gram& out,
                       const V& range,
                       std::size_t page_size = 4096,
-                      match_mode mode = match_mode::auto_select,
+                      simd_mode mode = simd_mode::auto_select,
                       bitmap_layout layout = bitmap_layout::by_tile)
     {
         auto bytes = details::to_byte_range(range);
@@ -1236,7 +1241,7 @@ struct bitmap_compiler
     static bitmap_gram build(const void* data,
                              std::size_t size,
                              std::size_t page_size = 4096,
-                             match_mode mode = match_mode::auto_select,
+                             simd_mode mode = simd_mode::auto_select,
                              bitmap_layout layout = bitmap_layout::by_tile)
     {
         bitmap_gram idx{};
@@ -1248,7 +1253,7 @@ struct bitmap_compiler
         requires details::is_container_buffer_v<V>
     static bitmap_gram build(const V& range,
                              std::size_t page_size = 4096,
-                             match_mode mode = match_mode::auto_select,
+                             simd_mode mode = simd_mode::auto_select,
                              bitmap_layout layout = bitmap_layout::by_tile)
     {
         auto bytes = details::to_byte_range(range);
@@ -1259,7 +1264,7 @@ struct bitmap_compiler
                               std::size_t size,
                               const std::filesystem::path& path,
                               std::size_t page_size = 4096,
-                              match_mode mode = match_mode::auto_select,
+                              simd_mode mode = simd_mode::auto_select,
                               bitmap_layout layout = bitmap_layout::by_tile)
     {
         return details::build_to_file_impl(data, size, path, page_size, mode, layout);
@@ -1270,7 +1275,7 @@ struct bitmap_compiler
     static bool build_to_file(const V& range,
                               const std::filesystem::path& path,
                               std::size_t page_size = 4096,
-                              match_mode mode = match_mode::auto_select,
+                              simd_mode mode = simd_mode::auto_select,
                               bitmap_layout layout = bitmap_layout::by_tile)
     {
         auto bytes = details::to_byte_range(range);
@@ -1282,7 +1287,7 @@ struct bitmap_compiler
 inline bitmap_gram build_bitmap(const void* data,
                                 std::size_t size,
                                 std::size_t page_size = 4096,
-                                match_mode mode = match_mode::auto_select,
+                                simd_mode mode = simd_mode::auto_select,
                                 bitmap_layout layout = bitmap_layout::by_tile)
 {
     return bitmap_compiler::build(data, size, page_size, mode, layout);
@@ -1292,7 +1297,7 @@ template <typename V>
     requires details::is_container_buffer_v<V>
 inline bitmap_gram build_bitmap(const V& range,
                                 std::size_t page_size = 4096,
-                                match_mode mode = match_mode::auto_select,
+                                simd_mode mode = simd_mode::auto_select,
                                 bitmap_layout layout = bitmap_layout::by_tile)
 {
     return bitmap_compiler::build(range, page_size, mode, layout);

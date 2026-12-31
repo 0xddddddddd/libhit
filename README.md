@@ -55,7 +55,7 @@
 - `Python API`：`parser_pattern` / `search_pattern` / `search_pattern_range` / `resolve_*`
 - `易语言 API`：`ParserPattern` / `SearchPattern*` / `Resolve*`
 - `*` armv7l NEON 需启用 NEON 编译宏。
-- “✅”表示有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持，运行时请优先使用 `match_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
+- “✅”表示有构建路径或 wheel；显式 SIMD 模式仍需目标 CPU 实际支持，运行时请优先使用 `simd_mode::auto_select` 或先调用 `details::cpu_ok<T>()`。
 
 ### 平台与指令集宏
 
@@ -77,7 +77,7 @@
 使用说明：
 
 - 这些 `HEXMATCH_HAS_*` 宏可由调用者在包含头文件前预先定义（头文件使用 `#ifndef` 保护）；但关闭/强行开启前需确认目标编译器与 CPU 确实支持对应 intrinsics。
-- `HEXMATCH_HAS_*` 只表示编译期可用路径；运行时显式使用 `match_mode::sse41` / `avx2` / `avx512` / `neon` 之前仍应检查 CPU 支持（如 `details::cpu_ok<details::avx2>()`），或直接使用 `match_mode::auto_select`。
+- `HEXMATCH_HAS_*` 只表示编译期可用路径；运行时显式使用 `simd_mode::sse41` / `avx2` / `avx512` / `neon` 之前仍应检查 CPU 支持（如 `details::cpu_ok<details::avx2>()`），或直接使用 `simd_mode::auto_select`。
 - `HEXMATCH_ARCH_ARM64` 且使用 MSVC 时，头文件包含 `<arm64_neon.h>`；其他支持 NEON 的编译环境包含 `<arm_neon.h>`。
 - 未匹配任何架构宏的平台会回退为纯 scalar 编译路径（所有 `HEXMATCH_ARCH_* = 0`）。
 
@@ -121,14 +121,14 @@ auto  imm64  = search_pattern(buf, "48 B8 ?? ??", as_value<std::uint64_t>{ .offs
 // 3. 回调与默认参数（index / mode）
 search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", [](const std::uint8_t* pos, std::size_t nth) {
     return nth == 2; // 返回 true 停止搜索
-}, 0, match_mode::sse2);
+}, 0, simd_mode::sse2);
 ```
 
 匹配通配符时，只需更改模式，例如 `"48 8B ?? 5? ?9"`。结束地址不包含在搜索范围内，且 `start` 与 `end` 必须描述有效、可读的同一缓冲区区间。
 
 ## API 概览
 
-`include/hex_match.hpp` 已移除 `search_pattern_sse2` / `_sse41` / `_avx2` / `_avx512` 独立命名函数，统一由 `match_mode`（默认 `match_mode::auto_select` 自动选择当前 CPU 最优指令集）调度。
+`include/hex_match.hpp` 已移除 `search_pattern_sse2` / `_sse41` / `_avx2` / `_avx512` 独立命名函数，统一由 `simd_mode`（默认 `simd_mode::auto_select` 自动选择当前 CPU 最优指令集）调度。
 
 ### 1. 搜索与解析接口
 
@@ -153,13 +153,13 @@ search_pattern(buf, "E8 ?? ?? ?? ?? 48 85 C0", [](const std::uint8_t* pos, std::
 | `as_string` | `std::string_view` | `{ offset = 0, max_len = 0 }`；读取 `\0` 结尾字符串，`max_len > 0` 时限制最大扫描长度 |
 | `as_relative_value<Value, Disp = int32_t>` | `Value` | `{ offset = 0, disp_offset = 1, instr_size = 5 }`；先按 `as_relative` 算目标地址，再读取目标处的 `Value` |
 
-### 3. 默认参数与 `match_mode`
+### 3. 默认参数与 `simd_mode`
 
 | 参数 / 枚举 | 默认值 / 可选值 | 说明 |
 | --- | --- | --- |
 | `index` | `1`（回调优先重载为 `0`） | 1-based 目标匹配序号；`0` 表示由回调决定何时终止 |
-| `mode` | `match_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → neon → scalar`（仅选择当前编译与 CPU 支持的实现） |
-| `match_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` / `neon` | 显式指定指令集；`avx512` 需 `HEXMATCH_HAS_AVX512 == 1`，`neon` 需 `HEXMATCH_HAS_NEON == 1`（ARM64 默认启用） |
+| `mode` | `simd_mode::auto_select` | 运行时自动探测并选择 `avx512 → avx2 → sse41 → sse2 → neon → scalar`（仅选择当前编译与 CPU 支持的实现） |
+| `simd_mode` | `auto_select` / `scalar` / `sse2` / `sse41` / `avx2` / `avx512` / `neon` | 显式指定指令集；`avx512` 需 `HEXMATCH_HAS_AVX512 == 1`，`neon` 需 `HEXMATCH_HAS_NEON == 1`（ARM64 默认启用） |
 
 ### 4. 最小调用伪代码
 
@@ -169,7 +169,7 @@ p = search_pattern(begin, end, "48 8B ?? ??");          // 命中返回指针，
 p = search_pattern(container, "48 8B ?? ??");           // 自动推导字节范围
 
 // 2) 指定匹配序号与指令集（默认 index = 1, mode = auto_select）
-p = search_pattern(begin, end, "E8 ?? ?? ?? ?? 48 85 C0", 2, match_mode::sse2);
+p = search_pattern(begin, end, "E8 ?? ?? ?? ?? 48 85 C0", 2, simd_mode::sse2);
 
 // 3) 回调（1 参数或 2 参数，lambda / 函数指针 / std::bind / 仿函数均可）
 p = search_pattern(begin, end, pat, [](const std::uint8_t* pos) { return false; }); // 遍历全部
@@ -442,6 +442,6 @@ pyproject.toml                        Python 打包配置（scikit-build-core）
 ## 注意事项
 
 - 只搜索调用者有权访问且已映射为可读的内存区间；不要将无效指针或不连续内存区间传入搜索接口。
-- 显式指定 `match_mode::sse41`、`match_mode::avx2`、`match_mode::avx512` 或 `match_mode::neon` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`、`details::cpu_ok<details::neon>()`）；使用默认 `match_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
+- 显式指定 `simd_mode::sse41`、`simd_mode::avx2`、`simd_mode::avx512` 或 `simd_mode::neon` 前，调用方应先确认目标处理器支持相应指令集（如 `details::cpu_ok<details::avx2>()`、`details::cpu_ok<details::neon>()`）；使用默认 `simd_mode::auto_select` 时会自动选择当前 CPU 支持的最优实现。
 - `match_constant` 和 `match_imm` 会根据偏移读取或计算地址，调用方必须确保相关字节有效且在允许访问的范围内。
 - Benchmark 是性能测试程序，不是单元测试；运行前请考虑其初始化和计算时间。

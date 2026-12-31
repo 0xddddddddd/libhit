@@ -34,7 +34,7 @@ int main()
         prt_pool.push_back(reinterpret_cast<const void*>(pos));
         return false;
     },
-                   match_mode::sse2
+                   simd_mode::sse2
     );
 
     assert(!prt_pool.empty());

@@ -58,29 +58,29 @@ namespace
     }
 } // namespace
 
-static bool is_mode_supported(match_mode mode) noexcept
+static bool is_mode_supported(simd_mode mode) noexcept
 {
     switch (mode) {
-        case match_mode::auto_select: return true;
-        case match_mode::scalar:      return true;
-        case match_mode::sse2:   return details::cpu_ok<details::sse2>();
+        case simd_mode::auto_select: return true;
+        case simd_mode::scalar:      return true;
+        case simd_mode::sse2:   return details::cpu_ok<details::sse2>();
 #if HEXMATCH_HAS_SSE41
-        case match_mode::sse41:  return details::cpu_ok<details::sse41>();
+        case simd_mode::sse41:  return details::cpu_ok<details::sse41>();
 #endif
 #if HEXMATCH_HAS_AVX2
-        case match_mode::avx2:   return details::cpu_ok<details::avx2>();
+        case simd_mode::avx2:   return details::cpu_ok<details::avx2>();
 #endif
 #if HEXMATCH_HAS_AVX512
-        case match_mode::avx512: return details::cpu_ok<details::avx512>();
+        case simd_mode::avx512: return details::cpu_ok<details::avx512>();
 #endif
 #if HEXMATCH_HAS_NEON
-        case match_mode::neon:   return details::cpu_ok<details::neon>();
+        case simd_mode::neon:   return details::cpu_ok<details::neon>();
 #endif
         default:                 return false;
     }
 }
 
-template <match_mode Mode>
+template <simd_mode Mode>
 static void BM_ours(benchmark::State& state)
 {
     if (!is_mode_supported(Mode)) {
@@ -114,16 +114,16 @@ static void BM_ours(benchmark::State& state)
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
 }
 
-BENCHMARK_TEMPLATE(BM_ours, match_mode::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_ours, match_mode::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, simd_mode::scalar)->Name("ours/scalar")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, simd_mode::sse2)->Name("ours/sse2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #if HEXMATCH_HAS_SSE41
-BENCHMARK_TEMPLATE(BM_ours, match_mode::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, simd_mode::sse41)->Name("ours/sse41")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 #if HEXMATCH_HAS_AVX2
-BENCHMARK_TEMPLATE(BM_ours, match_mode::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, simd_mode::avx2)->Name("ours/avx2")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 #if HEXMATCH_HAS_NEON
-BENCHMARK_TEMPLATE(BM_ours, match_mode::neon)->Name("ours/neon")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_ours, simd_mode::neon)->Name("ours/neon")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 
 template <typename Layout>
@@ -132,11 +132,11 @@ static bitmap_gram_view bitmap_fixture()
     constexpr bitmap_layout layout = std::is_same_v<Layout, tile_layout>
         ? bitmap_layout::by_tile
         : bitmap_layout::by_word;
-    static bitmap_gram bmp = bitmap_compiler::build(fixture().buf, 4096, match_mode::auto_select, layout);
+    static bitmap_gram bmp = bitmap_compiler::build(fixture().buf, 4096, simd_mode::auto_select, layout);
     return bitmap_view(bmp);
 }
 
-template <typename Layout, match_mode Mode>
+template <typename Layout, simd_mode Mode>
 static void BM_bitmap(benchmark::State& state)
 {
     if (!is_mode_supported(Mode)) {
@@ -172,8 +172,8 @@ static void BM_bitmap(benchmark::State& state)
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
 }
 
-BENCHMARK_TEMPLATE(BM_bitmap, tile_layout, match_mode::auto_select)->Name("bitmap/tile")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_bitmap, word_layout, match_mode::auto_select)->Name("bitmap/word")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_bitmap, tile_layout, simd_mode::auto_select)->Name("bitmap/tile")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_bitmap, word_layout, simd_mode::auto_select)->Name("bitmap/word")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 
 namespace
 {

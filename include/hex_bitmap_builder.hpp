@@ -261,7 +261,7 @@ namespace details
     struct store_cached {};
     struct store_stream {};
 
-    template <typename T, typename StoreTag>
+    template <typename T, typename S>
     struct store_traits;
 
     template <typename T>
@@ -314,16 +314,16 @@ namespace details
     template <typename T>
     struct bitmap_packer {};
 
-    // SSE2 (128-bit single lane): 16 buckets -> 128B per step.
+    // 128-bit single-lane transposer shared by SSE2 and NEON: 16 buckets -> 128B per step.
     // 3 unpack stages (8-bit -> 16-bit -> 32-bit) transpose 8x16 bytes directly
     // into 8 vectors of 2 uint64_t words each in bucket order 0..15.
-    template <>
-    struct bitmap_packer<details::sse2>
+    template <typename T>
+    struct bitmap_packer_128
     {
-        using simd = details::simd_traits<details::sse2>;
+        using simd = details::simd_traits<T>;
         static constexpr std::size_t kStepBuckets = simd::block;
 
-        template <typename StoreTag>
+        template <typename S>
         static HEXMATCH_FORCEINLINE void pack(const std::uint8_t* r0, const std::uint8_t* r1,
                                               const std::uint8_t* r2, const std::uint8_t* r3,
                                               const std::uint8_t* r4, const std::uint8_t* r5,
@@ -347,7 +347,7 @@ namespace details
             V d47_0 = simd::unpacklo_epi16(w45_l, w67_l), d47_1 = simd::unpackhi_epi16(w45_l, w67_l);
             V d47_2 = simd::unpacklo_epi16(w45_h, w67_h), d47_3 = simd::unpackhi_epi16(w45_h, w67_h);
 
-            store_8_vecs<details::sse2, StoreTag>(
+            store_8_vecs<T, S>(
                 dst + k,
                 simd::unpacklo_epi32(d03_0, d47_0), simd::unpackhi_epi32(d03_0, d47_0),
                 simd::unpacklo_epi32(d03_1, d47_1), simd::unpackhi_epi32(d03_1, d47_1),
@@ -356,12 +356,22 @@ namespace details
         }
     };
 
+#if HEXMATCH_HAS_SSE2
+    template <>
+    struct bitmap_packer<details::sse2> : bitmap_packer_128<details::sse2> {};
+#endif
+
+#if HEXMATCH_HAS_NEON
+    template <>
+    struct bitmap_packer<details::neon> : bitmap_packer_128<details::neon> {};
+#endif
+
     template <>
     struct bitmap_packer<details::scalar>
     {
         static constexpr std::size_t kStepBuckets = 1;
 
-        template <typename StoreTag>
+        template <typename S>
         static HEXMATCH_FORCEINLINE void pack(const std::uint8_t* r0, const std::uint8_t* r1,
                                               const std::uint8_t* r2, const std::uint8_t* r3,
                                               const std::uint8_t* r4, const std::uint8_t* r5,
@@ -383,7 +393,7 @@ namespace details
         using simd = details::simd_traits<details::avx2>;
         static constexpr std::size_t kStepBuckets = simd::block; // 32 buckets -> 256B
 
-        template <typename StoreTag>
+        template <typename S>
         static HEXMATCH_FORCEINLINE void pack(const std::uint8_t* r0, const std::uint8_t* r1,
                                               const std::uint8_t* r2, const std::uint8_t* r3,
                                               const std::uint8_t* r4, const std::uint8_t* r5,
@@ -416,7 +426,7 @@ namespace details
             //   q0..q7 low  128-bit halves hold buckets  0..15 (2 words per vector)
             //   q0..q7 high 128-bit halves hold buckets 16..31 (2 words per vector)
             // permute2x128(0x20) gathers low lanes (0..15); (0x31) gathers high lanes (16..31).
-            store_8_vecs<details::avx2, StoreTag>(
+            store_8_vecs<details::avx2, S>(
                 dst + k,
                 _mm256_permute2x128_si256(q0, q1, 0x20), _mm256_permute2x128_si256(q2, q3, 0x20),
                 _mm256_permute2x128_si256(q4, q5, 0x20), _mm256_permute2x128_si256(q6, q7, 0x20),
@@ -434,7 +444,7 @@ namespace details
         using simd = details::simd_traits<details::avx512>;
         static constexpr std::size_t kStepBuckets = simd::block; // 64 buckets -> 512B
 
-        template <typename StoreTag>
+        template <typename S>
         static HEXMATCH_FORCEINLINE void pack(const std::uint8_t* r0, const std::uint8_t* r1,
                                               const std::uint8_t* r2, const std::uint8_t* r3,
                                               const std::uint8_t* r4, const std::uint8_t* r5,
@@ -474,7 +484,7 @@ namespace details
             V c0 = _mm512_shuffle_i64x2(q4, q5, 0x44), c1 = _mm512_shuffle_i64x2(q6, q7, 0x44);
             V c2 = _mm512_shuffle_i64x2(q4, q5, 0xEE), c3 = _mm512_shuffle_i64x2(q6, q7, 0xEE);
 
-            store_8_vecs<details::avx512, StoreTag>(
+            store_8_vecs<details::avx512, S>(
                 dst + k,
                 _mm512_shuffle_i64x2(a0, a1, 0x88), _mm512_shuffle_i64x2(c0, c1, 0x88),
                 _mm512_shuffle_i64x2(a0, a1, 0xDD), _mm512_shuffle_i64x2(c0, c1, 0xDD),
@@ -710,7 +720,7 @@ namespace details
 
     struct memory_sink
     {
-        std::uint8_t*  base;      // Start of the caller-provided destination buffer.
+        std::uint8_t* base;      // Start of the caller-provided destination buffer.
         std::uint64_t* cursor;    // Current write position within the payload region.
         bool           nt_stream; // True to emit non-temporal streaming stores for cold buffers.
 
@@ -1115,9 +1125,6 @@ namespace details
     }
 } // namespace details
 
-// -----------------------------------------------------------------------------
-// bitmap_compiler - zero-copy, single-threaded, ISA- & layout-templated builder
-// -----------------------------------------------------------------------------
 struct bitmap_compiler
 {
     // Exact flat index size in bytes (O(1), 0 on invalid parameters)

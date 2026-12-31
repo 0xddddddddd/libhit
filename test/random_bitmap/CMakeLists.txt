@@ -1,0 +1,7 @@
+add_executable(libhit_random_bitmap_test random_bitmap.cc)
+target_link_libraries(libhit_random_bitmap_test PRIVATE libhit)
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    target_link_options(libhit_random_bitmap_test PRIVATE /LARGEADDRESSAWARE)
+endif()
+set_property(TARGET libhit_random_bitmap_test PROPERTY FOLDER "test")
+add_test(NAME libhit_random_bitmap_test COMMAND libhit_random_bitmap_test)

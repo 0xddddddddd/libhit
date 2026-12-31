@@ -11,6 +11,7 @@
     <Project Path="vsprojects/small/small.vcxproj" Id="44ab0411-3eba-4e33-8ac9-5d7d7bb113a0" />
     <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />
     <Project Path="vsprojects/small_filter/small_filter.vcxproj" Id="d53c79e5-1277-4cf3-a801-2cb242a100dd" />
+    <Project Path="vsprojects/small_bitmap/small_bitmap.vcxproj" Id="6f3c2a81-5b94-4e12-a84d-9c2e7b1f4d63" />
     <Project Path="vsprojects/small_process/small_process.vcxproj" Id="7c423ec2-b687-43e9-a046-cf486f0b4d35" />
   </Folder>
   <Folder Name="/third-party/">

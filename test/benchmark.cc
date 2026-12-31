@@ -7,10 +7,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <random>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include <hex_match.hpp>
+#include <hex_bitmap_builder.hpp>
 
 #ifdef _WIN32
 #   pragma comment(lib, "shlwapi.lib")
@@ -57,7 +61,8 @@ namespace
 static bool is_mode_supported(match_mode mode) noexcept
 {
     switch (mode) {
-        case match_mode::scalar: return true;
+        case match_mode::auto_select: return true;
+        case match_mode::scalar:      return true;
         case match_mode::sse2:   return details::cpu_ok<details::sse2>();
 #if HEXMATCH_HAS_SSE41
         case match_mode::sse41:  return details::cpu_ok<details::sse41>();
@@ -121,4 +126,134 @@ BENCHMARK_TEMPLATE(BM_ours, match_mode::avx2)->Name("ours/avx2")->Unit(benchmark
 BENCHMARK_TEMPLATE(BM_ours, match_mode::neon)->Name("ours/neon")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 
-BENCHMARK_MAIN();
+template <typename Layout>
+static bitmap_gram_view bitmap_fixture()
+{
+    constexpr bitmap_layout layout = std::is_same_v<Layout, tile_layout>
+        ? bitmap_layout::by_tile
+        : bitmap_layout::by_word;
+    static bitmap_gram bmp = bitmap_compiler::build(fixture().buf, 4096, match_mode::auto_select, layout);
+    return bitmap_view(bmp);
+}
+
+template <typename Layout, match_mode Mode>
+static void BM_bitmap(benchmark::State& state)
+{
+    if (!is_mode_supported(Mode)) {
+        state.SkipWithError("CPU does not support this instruction set");
+        return;
+    }
+
+    auto& f = fixture();
+    const bitmap_gram_view bmp = bitmap_fixture<Layout>();
+    if (bitmap_empty(bmp)) {
+        state.SkipWithError("bitmap: index build failed");
+        return;
+    }
+
+    std::uint8_t* begin = f.buf.data();
+    std::uint8_t* end = begin + f.buf.size();
+
+    std::vector<std::uint16_t> pattern;
+    if (parser_pattern(kPatternStr, pattern)) {
+        state.SkipWithError("bitmap: pattern parse failed");
+        return;
+    }
+
+    if (search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode) != begin + f.hit_pos) {
+        state.SkipWithError("bitmap: wrong result");
+        return;
+    }
+
+    for (auto _ : state) {
+        auto* addr = search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode);
+        benchmark::DoNotOptimize(addr);
+    }
+    state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
+}
+
+BENCHMARK_TEMPLATE(BM_bitmap, tile_layout, match_mode::auto_select)->Name("bitmap/tile")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_bitmap, word_layout, match_mode::auto_select)->Name("bitmap/word")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+
+namespace
+{
+    void rewrite_iec_units(std::string& text)
+    {
+        static constexpr std::pair<std::string_view, std::string_view> kMap[] = {
+            { "Ki/s", "KiB/s" },
+            { "Mi/s", "MiB/s" },
+            { "Gi/s", "GiB/s" },
+            { "Ti/s", "TiB/s" },
+            { "Pi/s", "PiB/s" },
+            { "Ei/s", "EiB/s" },
+            { "Zi/s", "ZiB/s" },
+            { "Yi/s", "YiB/s" },
+        };
+        for (const auto& [from, to] : kMap) {
+            std::size_t pos = 0;
+            while ((pos = text.find(from, pos)) != std::string::npos) {
+                text.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        }
+    }
+
+    class iec_streambuf final : public std::streambuf
+    {
+    public:
+        explicit iec_streambuf(std::streambuf* target) : target_(target) {}
+
+    protected:
+        int_type overflow(int_type ch) override
+        {
+            if (traits_type::eq_int_type(ch, traits_type::eof()))
+                return traits_type::not_eof(ch);
+            return target_->sputc(static_cast<char>(ch));
+        }
+
+        std::streamsize xsputn(const char* s, std::streamsize count) override
+        {
+            std::string chunk(s, static_cast<std::size_t>(count));
+            rewrite_iec_units(chunk);
+            target_->sputn(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            return count;
+        }
+
+        int sync() override
+        {
+            return target_->pubsync();
+        }
+
+    private:
+        std::streambuf* target_;
+    };
+
+    class iec_console_reporter final : public benchmark::ConsoleReporter
+    {
+    public:
+        using benchmark::ConsoleReporter::ConsoleReporter;
+
+        void ReportRuns(const std::vector<Run>& reports) override
+        {
+            std::ostream& orig_out = GetOutputStream();
+            iec_streambuf sbuf(orig_out.rdbuf());
+            std::ostream wrapped(&sbuf);
+            SetOutputStream(&wrapped);
+            benchmark::ConsoleReporter::ReportRuns(reports);
+            wrapped.flush();
+            SetOutputStream(&orig_out);
+        }
+    };
+} // namespace
+
+int main(int argc, char** argv)
+{
+    benchmark::Initialize(&argc, argv);
+    if (benchmark::ReportUnrecognizedArguments(argc, argv)) {
+        return 1;
+    }
+    iec_console_reporter reporter;
+    benchmark::RunSpecifiedBenchmarks(&reporter);
+    benchmark::Shutdown();
+    return 0;
+}

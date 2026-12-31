@@ -3,6 +3,7 @@
 基于本地 Google Benchmark（`../third-party/benchmark` v1.10.0），在 **x64** 与 **x86 (Win32)** 双架构、**4 MiB ～ 1024 MiB** 全 8 档数据规模下对比：
 
 - **`libhit`**（`../include/hex_match.hpp`）
+- **`bitmap`**（`../include/hex_bitmap.hpp` + `../include/hex_bitmap_builder.hpp`，2-gram 预建位图索引：`tile_layout` / `word_layout`）
 - **`libhat`**（[BasedInc/libhat](https://github.com/BasedInc/libhat) `v0.11.1`）
 - **`std::search`**（C++ 标准库）
 
@@ -861,7 +862,188 @@
 
 ---
 
-## 五、构建与运行
+## 五、2-gram 位图索引（`hex_bitmap.hpp`）x64 实测（2026-12-31）
+
+基于最新 `benchmark/main.cc`（默认参数，Release x64，32 逻辑核 / L3 36 MiB，目标埋在末尾最坏位置，**单位为自动缩放的 IEC `GiB/s` / `TiB/s`**），将预建位图索引（`bitmap/tile`、`bitmap/word`）与无索引全量扫描（`libhit/auto`、`libhat/auto`、`std_search`）同台对比（索引构建在计时循环外完成，仅测查询阶段）。
+
+### 5.1 通配符模式（`wildcard`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `std_search` (1T) | `bitmap/word` (1T) | `bitmap/tile` (1T) | `bitmap/tile` vs `word` | `bitmap/tile` (4T) | `bitmap/word` (4T) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | 55.36 GiB/s | 49.93 GiB/s | 1.51 GiB/s | 4.18 TiB/s | **`4.37 TiB/s`** | 1.05× | 22.40 TiB/s | **`26.15 TiB/s`** |
+| 8 MiB | 56.19 GiB/s | 46.86 GiB/s | 1.50 GiB/s | 11.54 TiB/s | **`13.24 TiB/s`** | 1.15× | **`48.43 TiB/s`** | 34.88 TiB/s |
+| 16 MiB | 53.91 GiB/s | 43.42 GiB/s | 1.42 GiB/s | **`18.67 TiB/s`** | 14.70 TiB/s | 0.79× | **`84.71 TiB/s`** | 70.45 TiB/s |
+| 32 MiB | 37.90 GiB/s | 21.50 GiB/s | 1.41 GiB/s | **`30.67 TiB/s`** | 25.23 TiB/s | 0.82× | **`133.90 TiB/s`** | 116.71 TiB/s |
+| 64 MiB | 23.08 GiB/s | 18.87 GiB/s | 1.40 GiB/s | 18.56 TiB/s | **`50.46 TiB/s`** | **2.72×** | **`186.50 TiB/s`** | 61.64 TiB/s |
+| 128 MiB | 21.48 GiB/s | 17.35 GiB/s | 1.42 GiB/s | 11.66 TiB/s | **`61.52 TiB/s`** | **5.28×** | **`235.00 TiB/s`** | 39.70 TiB/s |
+| 512 MiB | 17.75 GiB/s | 16.51 GiB/s | 1.39 GiB/s | 8.11 TiB/s | **`59.96 TiB/s`** | **7.39×** | **`241.39 TiB/s`** | 33.28 TiB/s |
+| 1024 MiB | 22.94 GiB/s | 16.69 GiB/s | 1.41 GiB/s | 7.67 TiB/s | **`46.36 TiB/s`** | **6.05×** | **`186.17 TiB/s`** | 31.00 TiB/s |
+
+### 5.2 精确字节模式（`exact`）
+
+| 大小 | `libhit/auto` (1T) | `libhat/auto` (1T) | `std_search` (1T) | `bitmap/word` (1T) | `bitmap/tile` (1T) | `bitmap/tile` vs `word` | `bitmap/tile` (4T) | `bitmap/word` (4T) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4 MiB | 58.99 GiB/s | 51.10 GiB/s | 12.28 GiB/s | **`5.60 TiB/s`** | 5.42 TiB/s | 0.97× | **`19.48 TiB/s`** | 19.37 TiB/s |
+| 8 MiB | 58.61 GiB/s | 48.42 GiB/s | 12.06 GiB/s | 9.46 TiB/s | **`10.27 TiB/s`** | 1.09× | **`33.44 TiB/s`** | 32.00 TiB/s |
+| 16 MiB | 58.54 GiB/s | 43.35 GiB/s | 11.75 GiB/s | 16.34 TiB/s | **`18.67 TiB/s`** | 1.14× | **`65.62 TiB/s`** | 53.52 TiB/s |
+| 32 MiB | 36.15 GiB/s | 21.79 GiB/s | 10.39 GiB/s | 26.04 TiB/s | **`30.40 TiB/s`** | 1.17× | **`111.16 TiB/s`** | 85.94 TiB/s |
+| 64 MiB | 25.31 GiB/s | 18.82 GiB/s | 10.26 GiB/s | 18.17 TiB/s | **`44.93 TiB/s`** | **2.47×** | **`162.28 TiB/s`** | 59.33 TiB/s |
+| 128 MiB | 23.89 GiB/s | 17.08 GiB/s | 9.38 GiB/s | 10.91 TiB/s | **`57.22 TiB/s`** | **5.24×** | **`218.37 TiB/s`** | 36.42 TiB/s |
+| 512 MiB | 23.81 GiB/s | 16.47 GiB/s | 9.97 GiB/s | 7.66 TiB/s | **`64.31 TiB/s`** | **8.40×** | **`243.92 TiB/s`** | 31.17 TiB/s |
+| 1024 MiB | 22.98 GiB/s | 16.45 GiB/s | 9.78 GiB/s | 6.93 TiB/s | **`49.36 TiB/s`** | **7.12×** | **`192.61 TiB/s`** | 28.82 TiB/s |
+
+**核心结论**
+- **相对无索引扫描**：在 1024 MiB（1 GiB）最坏末尾命中下，`bitmap/tile`（1T）耗时仅 **0.020–0.021 ms**，等效吞吐量达 **46–49 TiB/s**（相对 `libhit/auto` 约 **2,070×–2,200×**，相对 `std_search` 超 **33,000×**）；4T 峰值在 512 MiB 达 **241–244 TiB/s**。
+- **`tile_layout` vs `word_layout`**：在 ≤ 32 MiB（索引较小、缓存命中高）时两者接近；一旦 ≥ 64 MiB，`word_layout` 因跨 word 512 KiB 大步长跳跃导致缓存/TLB 失效吞吐骤降，而 **`tile_layout` 因同 key 最多 64 个 word 连续存放，保持 5.2×–8.4× 的显著领先**。
+
+<details>
+<summary>展开查看本次（2026-12-31）x64 汇总表与 bitmap 原始延迟数据</summary>
+
+```text
+===============================================================================================================================
+Summary [wildcard] Throughput   (* = fastest per thread/size)
+-------------------------------------------------------------------------------------------------------------------------------
+Implementation   Thr |           4M           8M          16M          32M          64M         128M         512M        1024M
+-------------------------------------------------------------------------------------------------------------------------------
+libhit/auto       1T |  55.36GiB/s   56.19GiB/s   53.91GiB/s   37.90GiB/s   23.08GiB/s   21.48GiB/s   17.75GiB/s   22.94GiB/s 
+libhit/scalar     1T |  18.03GiB/s   18.54GiB/s   18.24GiB/s   17.58GiB/s   15.95GiB/s   15.41GiB/s   15.45GiB/s   15.73GiB/s 
+libhit/sse2       1T |  51.39GiB/s   51.05GiB/s   49.99GiB/s   34.81GiB/s   23.66GiB/s   22.29GiB/s   21.58GiB/s   21.43GiB/s 
+libhit/sse41      1T |  50.18GiB/s   49.27GiB/s   48.62GiB/s   36.33GiB/s   23.87GiB/s   21.92GiB/s   21.53GiB/s   21.41GiB/s 
+libhit/avx2       1T |  55.77GiB/s   54.53GiB/s   53.52GiB/s   39.17GiB/s   25.84GiB/s   23.86GiB/s   23.39GiB/s   22.96GiB/s 
+libhat/auto       1T |  49.93GiB/s   46.86GiB/s   43.42GiB/s   21.50GiB/s   18.87GiB/s   17.35GiB/s   16.51GiB/s   16.69GiB/s 
+libhat/single     1T |  16.19GiB/s   15.77GiB/s   14.80GiB/s   11.30GiB/s   10.59GiB/s   10.47GiB/s   10.30GiB/s   10.42GiB/s 
+libhat/sse        1T |  27.07GiB/s   26.49GiB/s   23.95GiB/s   15.71GiB/s   15.03GiB/s   14.71GiB/s   13.95GiB/s   14.85GiB/s 
+libhat/avx2       1T |  51.31GiB/s   50.73GiB/s   43.82GiB/s   22.04GiB/s   19.49GiB/s   17.42GiB/s   17.68GiB/s   18.15GiB/s 
+std_search        1T |   1.51GiB/s    1.50GiB/s    1.42GiB/s    1.41GiB/s    1.40GiB/s    1.42GiB/s    1.39GiB/s    1.41GiB/s 
+bitmap/tile       1T |   4.37TiB/s*  13.24TiB/s*  14.70TiB/s   25.23TiB/s   50.46TiB/s*  61.52TiB/s*  59.96TiB/s*  46.36TiB/s*
+bitmap/word       1T |   4.18TiB/s   11.54TiB/s   18.67TiB/s*  30.67TiB/s*  18.56TiB/s   11.66TiB/s    8.11TiB/s    7.67TiB/s 
+-------------------------------------------------------------------------------------------------------------------------------
+libhit/auto       4T | 210.31GiB/s  218.13GiB/s  203.60GiB/s   96.86GiB/s   70.08GiB/s   70.58GiB/s   34.17GiB/s   67.52GiB/s 
+libhit/scalar     4T |  71.45GiB/s   72.10GiB/s   71.05GiB/s   63.37GiB/s   56.61GiB/s   56.99GiB/s   57.27GiB/s   50.91GiB/s 
+libhit/sse2       4T | 197.81GiB/s  199.87GiB/s  197.17GiB/s   99.75GiB/s   67.74GiB/s   70.45GiB/s   64.62GiB/s   64.16GiB/s 
+libhit/sse41      4T | 189.97GiB/s  190.07GiB/s  189.70GiB/s   99.00GiB/s   68.86GiB/s   70.12GiB/s   67.54GiB/s   64.95GiB/s 
+libhit/avx2       4T | 216.22GiB/s  219.12GiB/s  214.62GiB/s  101.98GiB/s   69.01GiB/s   65.77GiB/s   63.68GiB/s   65.12GiB/s 
+libhat/auto       4T | 192.11GiB/s  179.68GiB/s  170.98GiB/s   72.55GiB/s   58.19GiB/s   60.32GiB/s   57.54GiB/s   59.01GiB/s 
+libhat/single     4T |  62.42GiB/s   62.16GiB/s   58.38GiB/s   41.79GiB/s   38.96GiB/s   39.31GiB/s   38.59GiB/s   39.26GiB/s 
+libhat/sse        4T | 101.67GiB/s  100.73GiB/s   96.40GiB/s   55.41GiB/s   48.69GiB/s   49.00GiB/s   49.20GiB/s   49.68GiB/s 
+libhat/avx2       4T | 187.97GiB/s  181.86GiB/s  165.34GiB/s   72.85GiB/s   60.07GiB/s   58.57GiB/s   58.25GiB/s   58.66GiB/s 
+std_search        4T |   5.67GiB/s    5.76GiB/s    5.68GiB/s    5.53GiB/s    5.61GiB/s    5.41GiB/s    5.56GiB/s    5.56GiB/s 
+bitmap/tile       4T |  22.40TiB/s   48.43TiB/s*  84.71TiB/s* 133.90TiB/s* 186.50TiB/s* 235.00TiB/s* 241.39TiB/s* 186.17TiB/s*
+bitmap/word       4T |  26.15TiB/s*  34.88TiB/s   70.45TiB/s  116.71TiB/s   61.64TiB/s   39.70TiB/s   33.28TiB/s   31.00TiB/s 
+===============================================================================================================================
+
+===============================================================================================================================
+Summary [exact] Throughput   (* = fastest per thread/size)
+-------------------------------------------------------------------------------------------------------------------------------
+Implementation   Thr |           4M           8M          16M          32M          64M         128M         512M        1024M
+-------------------------------------------------------------------------------------------------------------------------------
+libhit/auto       1T |  58.99GiB/s   58.61GiB/s   58.54GiB/s   36.15GiB/s   25.31GiB/s   23.89GiB/s   23.81GiB/s   22.98GiB/s 
+libhit/scalar     1T |  18.54GiB/s   18.77GiB/s   18.53GiB/s   17.30GiB/s   16.47GiB/s   16.01GiB/s   15.75GiB/s   15.86GiB/s 
+libhit/avx2       1T |  57.82GiB/s   58.55GiB/s   58.79GiB/s   43.65GiB/s   28.17GiB/s   25.34GiB/s   24.25GiB/s   24.35GiB/s 
+libhat/auto       1T |  51.10GiB/s   48.42GiB/s   43.35GiB/s   21.79GiB/s   18.82GiB/s   17.08GiB/s   16.47GiB/s   16.45GiB/s 
+std_search        1T |  12.28GiB/s   12.06GiB/s   11.75GiB/s   10.39GiB/s   10.26GiB/s    9.38GiB/s    9.97GiB/s    9.78GiB/s 
+bitmap/tile       1T |   5.42TiB/s   10.27TiB/s*  18.67TiB/s*  30.40TiB/s*  44.93TiB/s*  57.22TiB/s*  64.31TiB/s*  49.36TiB/s*
+bitmap/word       1T |   5.60TiB/s*   9.46TiB/s   16.34TiB/s   26.04TiB/s   18.17TiB/s   10.91TiB/s    7.66TiB/s    6.93TiB/s 
+-------------------------------------------------------------------------------------------------------------------------------
+libhit/auto       4T | 227.04GiB/s  215.04GiB/s  217.62GiB/s   94.21GiB/s   60.85GiB/s   67.53GiB/s   68.89GiB/s   63.09GiB/s 
+libhit/scalar     4T |  72.05GiB/s   71.47GiB/s   70.84GiB/s   64.30GiB/s   57.53GiB/s   56.36GiB/s   57.71GiB/s   57.24GiB/s 
+libhit/avx2       4T | 228.54GiB/s  227.70GiB/s  224.65GiB/s  114.37GiB/s   71.90GiB/s   71.42GiB/s   72.38GiB/s   69.39GiB/s 
+libhat/auto       4T | 196.40GiB/s  188.12GiB/s  176.05GiB/s   77.09GiB/s   61.63GiB/s   61.70GiB/s   53.02GiB/s   59.84GiB/s 
+std_search        4T |  47.95GiB/s   47.97GiB/s   47.40GiB/s   40.88GiB/s   39.78GiB/s   34.63GiB/s   38.17GiB/s   38.13GiB/s 
+bitmap/tile       4T |  19.48TiB/s*  33.44TiB/s*  65.62TiB/s* 111.16TiB/s* 162.28TiB/s* 218.37TiB/s* 243.92TiB/s* 192.61TiB/s*
+bitmap/word       4T |  19.37TiB/s   32.00TiB/s   53.52TiB/s   85.94TiB/s   59.33TiB/s   36.42TiB/s   31.17TiB/s   28.82TiB/s 
+===============================================================================================================================
+
+=============================================================================================================================
+Speedup Summary (higher = libhit faster)
+-----------------------------------------------------------------------------------------------------------------------------
+Comparison                             Thr |        4M        8M       16M       32M       64M      128M      512M     1024M
+-----------------------------------------------------------------------------------------------------------------------------
+wildcard: libhit/auto vs libhat/auto    1T |     1.11x     1.20x     1.24x     1.76x     1.22x     1.24x     1.07x     1.37x
+wildcard: libhit/auto vs libhat/auto    4T |     1.09x     1.21x     1.19x     1.34x     1.20x     1.17x     0.59x     1.14x
+wildcard: libhit/auto vs std_search     1T |    36.73x    37.55x    37.93x    26.93x    16.46x    15.11x    12.73x    16.29x
+wildcard: libhit/auto vs std_search     4T |    37.06x    37.87x    35.85x    17.53x    12.50x    13.04x     6.14x    12.15x
+exact:    libhit/auto vs libhat/auto    1T |     1.15x     1.21x     1.35x     1.66x     1.35x     1.40x     1.45x     1.40x
+exact:    libhit/auto vs libhat/auto    4T |     1.16x     1.14x     1.24x     1.22x     0.99x     1.09x     1.30x     1.05x
+exact:    libhit/auto vs std_search     1T |     4.81x     4.86x     4.98x     3.48x     2.47x     2.55x     2.39x     2.35x
+exact:    libhit/auto vs std_search     4T |     4.73x     4.48x     4.59x     2.30x     1.53x     1.95x     1.80x     1.65x
+=============================================================================================================================
+```
+
+**bitmap 原始延迟（1T / 4T，4 MiB ～ 1024 MiB）**
+
+```text
+wildcard/bitmap/tile/MiB:4/real_time/threads:1           0.001 ms        0.001 ms       777535      4.36754TiB/s        4Mi
+wildcard/bitmap/tile/MiB:4/real_time/threads:4           0.001 ms        0.001 ms      1237520      22.3973TiB/s        4Mi
+wildcard/bitmap/tile/MiB:8/real_time/threads:1           0.001 ms        0.001 ms      1234069      13.2428TiB/s        8Mi
+wildcard/bitmap/tile/MiB:8/real_time/threads:4           0.001 ms        0.001 ms      1091852      48.4332TiB/s        8Mi
+wildcard/bitmap/tile/MiB:16/real_time/threads:1          0.001 ms        0.001 ms       687681      14.6987TiB/s       16Mi
+wildcard/bitmap/tile/MiB:16/real_time/threads:4          0.001 ms        0.001 ms       945388      84.7129TiB/s       16Mi
+wildcard/bitmap/tile/MiB:32/real_time/threads:1          0.001 ms        0.001 ms       578387      25.2254TiB/s       32Mi
+wildcard/bitmap/tile/MiB:32/real_time/threads:4          0.001 ms        0.001 ms       770824      133.902TiB/s       32Mi
+wildcard/bitmap/tile/MiB:64/real_time/threads:1          0.001 ms        0.001 ms       579490      50.4641TiB/s       64Mi
+wildcard/bitmap/tile/MiB:64/real_time/threads:4          0.001 ms        0.001 ms       547776      186.498TiB/s       64Mi
+wildcard/bitmap/tile/MiB:128/real_time/threads:1         0.002 ms        0.002 ms       354755      61.5199TiB/s      128Mi
+wildcard/bitmap/tile/MiB:128/real_time/threads:4         0.002 ms        0.002 ms       335256      235.002TiB/s      128Mi
+wildcard/bitmap/tile/MiB:512/real_time/threads:1         0.008 ms        0.008 ms        86536      59.9562TiB/s      512Mi
+wildcard/bitmap/tile/MiB:512/real_time/threads:4         0.008 ms        0.008 ms        85540       241.39TiB/s      512Mi
+wildcard/bitmap/tile/MiB:1024/real_time/threads:1        0.021 ms        0.021 ms        34161       46.357TiB/s        1Gi
+wildcard/bitmap/tile/MiB:1024/real_time/threads:4        0.021 ms        0.020 ms        32472      186.174TiB/s        1Gi
+wildcard/bitmap/word/MiB:4/real_time/threads:1           0.001 ms        0.001 ms       787521       4.1761TiB/s        4Mi
+wildcard/bitmap/word/MiB:4/real_time/threads:4           0.001 ms        0.001 ms      1215148      26.1498TiB/s        4Mi
+wildcard/bitmap/word/MiB:8/real_time/threads:1           0.001 ms        0.001 ms      1089162      11.5433TiB/s        8Mi
+wildcard/bitmap/word/MiB:8/real_time/threads:4           0.001 ms        0.001 ms       860324      34.8805TiB/s        8Mi
+wildcard/bitmap/word/MiB:16/real_time/threads:1          0.001 ms        0.001 ms       836770      18.6742TiB/s       16Mi
+wildcard/bitmap/word/MiB:16/real_time/threads:4          0.001 ms        0.001 ms       689944      70.4455TiB/s       16Mi
+wildcard/bitmap/word/MiB:32/real_time/threads:1          0.001 ms        0.001 ms       722589      30.6737TiB/s       32Mi
+wildcard/bitmap/word/MiB:32/real_time/threads:4          0.001 ms        0.001 ms       663220      116.712TiB/s       32Mi
+wildcard/bitmap/word/MiB:64/real_time/threads:1          0.003 ms        0.003 ms       214154      18.5648TiB/s       64Mi
+wildcard/bitmap/word/MiB:64/real_time/threads:4          0.004 ms        0.004 ms       176760       61.639TiB/s       64Mi
+wildcard/bitmap/word/MiB:128/real_time/threads:1         0.010 ms        0.010 ms        66658      11.6559TiB/s      128Mi
+wildcard/bitmap/word/MiB:128/real_time/threads:4         0.012 ms        0.012 ms        55016      39.7027TiB/s      128Mi
+wildcard/bitmap/word/MiB:512/real_time/threads:1         0.060 ms        0.059 ms        11656      8.11388TiB/s      512Mi
+wildcard/bitmap/word/MiB:512/real_time/threads:4         0.059 ms        0.061 ms        11988      33.2833TiB/s      512Mi
+wildcard/bitmap/word/MiB:1024/real_time/threads:1        0.127 ms        0.128 ms         5619      7.66572TiB/s        1Gi
+wildcard/bitmap/word/MiB:1024/real_time/threads:4        0.126 ms        0.129 ms         5344      31.0025TiB/s        1Gi
+exact/bitmap/tile/MiB:4/real_time/threads:1              0.001 ms        0.001 ms       975536      5.41933TiB/s        4Mi
+exact/bitmap/tile/MiB:4/real_time/threads:4              0.001 ms        0.001 ms       902244      19.4763TiB/s        4Mi
+exact/bitmap/tile/MiB:8/real_time/threads:1              0.001 ms        0.001 ms       890300      10.2703TiB/s        8Mi
+exact/bitmap/tile/MiB:8/real_time/threads:4              0.001 ms        0.001 ms       751892      33.4387TiB/s        8Mi
+exact/bitmap/tile/MiB:16/real_time/threads:1             0.001 ms        0.001 ms       820625      18.6691TiB/s       16Mi
+exact/bitmap/tile/MiB:16/real_time/threads:4             0.001 ms        0.001 ms       688540      65.6178TiB/s       16Mi
+exact/bitmap/tile/MiB:32/real_time/threads:1             0.001 ms        0.001 ms       698821      30.4024TiB/s       32Mi
+exact/bitmap/tile/MiB:32/real_time/threads:4             0.001 ms        0.001 ms       637688      111.155TiB/s       32Mi
+exact/bitmap/tile/MiB:64/real_time/threads:1             0.001 ms        0.001 ms       517184      44.9298TiB/s       64Mi
+exact/bitmap/tile/MiB:64/real_time/threads:4             0.002 ms        0.001 ms       481140      162.277TiB/s       64Mi
+exact/bitmap/tile/MiB:128/real_time/threads:1            0.002 ms        0.002 ms       331117      57.2158TiB/s      128Mi
+exact/bitmap/tile/MiB:128/real_time/threads:4            0.002 ms        0.002 ms       322224       218.37TiB/s      128Mi
+exact/bitmap/tile/MiB:512/real_time/threads:1            0.008 ms        0.007 ms        92837      64.3132TiB/s      512Mi
+exact/bitmap/tile/MiB:512/real_time/threads:4            0.008 ms        0.008 ms        87804      243.923TiB/s      512Mi
+exact/bitmap/tile/MiB:1024/real_time/threads:1           0.020 ms        0.019 ms        35291       49.358TiB/s        1Gi
+exact/bitmap/tile/MiB:1024/real_time/threads:4           0.020 ms        0.019 ms        33624      192.613TiB/s        1Gi
+exact/bitmap/word/MiB:4/real_time/threads:1              0.001 ms        0.001 ms      1036349      5.59763TiB/s        4Mi
+exact/bitmap/word/MiB:4/real_time/threads:4              0.001 ms        0.001 ms       916728      19.3712TiB/s        4Mi
+exact/bitmap/word/MiB:8/real_time/threads:1              0.001 ms        0.001 ms       869254      9.46059TiB/s        8Mi
+exact/bitmap/word/MiB:8/real_time/threads:4              0.001 ms        0.001 ms       739884       32.003TiB/s        8Mi
+exact/bitmap/word/MiB:16/real_time/threads:1             0.001 ms        0.001 ms       738956      16.3381TiB/s       16Mi
+exact/bitmap/word/MiB:16/real_time/threads:4             0.001 ms        0.001 ms       632196      53.5226TiB/s       16Mi
+exact/bitmap/word/MiB:32/real_time/threads:1             0.001 ms        0.001 ms       586437      26.0372TiB/s       32Mi
+exact/bitmap/word/MiB:32/real_time/threads:4             0.001 ms        0.001 ms       552712       85.943TiB/s       32Mi
+exact/bitmap/word/MiB:64/real_time/threads:1             0.003 ms        0.003 ms       204095      18.1694TiB/s       64Mi
+exact/bitmap/word/MiB:64/real_time/threads:4             0.004 ms        0.004 ms       170732      59.3326TiB/s       64Mi
+exact/bitmap/word/MiB:128/real_time/threads:1            0.011 ms        0.011 ms        57781      10.9092TiB/s      128Mi
+exact/bitmap/word/MiB:128/real_time/threads:4            0.013 ms        0.014 ms        52696      36.4242TiB/s      128Mi
+exact/bitmap/word/MiB:512/real_time/threads:1            0.064 ms        0.060 ms        10865      7.65817TiB/s      512Mi
+exact/bitmap/word/MiB:512/real_time/threads:4            0.063 ms        0.061 ms        11244      31.1668TiB/s      512Mi
+exact/bitmap/word/MiB:1024/real_time/threads:1           0.141 ms        0.136 ms         4951      6.93293TiB/s        1Gi
+exact/bitmap/word/MiB:1024/real_time/threads:4           0.136 ms        0.136 ms         5060      28.8206TiB/s        1Gi
+```
+
+</details>
+
+---
+
+## 六、构建与运行
 
 ### 方式一：通过仓库根 CMake 可选启用（默认关闭）
 

@@ -26,6 +26,7 @@
 #include <vector>
 
 #include <hex_match.hpp>
+#include <hex_bitmap_builder.hpp>
 
 // Compile-time macro gate for AVX-512 benchmarks:
 // Enabled automatically only when compiling with AVX-512F + AVX-512BW,
@@ -81,6 +82,10 @@ namespace
         std::size_t active_size = 0;
         std::size_t active_hit_pos = 0;
         std::array<std::uint8_t, kNeedle.size()> saved_bytes{};
+        std::size_t tile_bitmap_size = 0;
+        bitmap_gram tile_bitmap{};
+        std::size_t word_bitmap_size = 0;
+        bitmap_gram word_bitmap{};
 
         std::size_t prepare(std::size_t buf_size)
         {
@@ -93,8 +98,34 @@ namespace
                 active_hit_pos = buf_size - kNeedle.size() - 128;
                 std::copy_n(buf.begin() + active_hit_pos, kNeedle.size(), saved_bytes.begin());
                 std::copy(kNeedle.begin(), kNeedle.end(), buf.begin() + active_hit_pos);
+                tile_bitmap_size = 0;
+                word_bitmap_size = 0;
             }
             return active_hit_pos;
+        }
+
+        bitmap_gram_view prepare_bitmap(std::size_t buf_size, bitmap_layout layout)
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            if (active_size != buf_size) {
+                if (active_size != 0) {
+                    std::copy(saved_bytes.begin(), saved_bytes.end(), buf.begin() + active_hit_pos);
+                }
+                active_size = buf_size;
+                active_hit_pos = buf_size - kNeedle.size() - 128;
+                std::copy_n(buf.begin() + active_hit_pos, kNeedle.size(), saved_bytes.begin());
+                std::copy(kNeedle.begin(), kNeedle.end(), buf.begin() + active_hit_pos);
+                tile_bitmap_size = 0;
+                word_bitmap_size = 0;
+            }
+
+            std::size_t& cached_size = (layout == bitmap_layout::by_tile) ? tile_bitmap_size : word_bitmap_size;
+            bitmap_gram& cached_bmp  = (layout == bitmap_layout::by_tile) ? tile_bitmap : word_bitmap;
+            if (cached_size != buf_size) {
+                bitmap_compiler::build(cached_bmp, buf.data(), buf_size, 4096, match_mode::auto_select, layout);
+                cached_size = buf_size;
+            }
+            return bitmap_view(cached_bmp);
         }
     };
 
@@ -220,6 +251,53 @@ namespace
     }
 
     // -----------------------------
+    // libhit bitmap index (hex_bitmap.hpp)
+    // -----------------------------
+    template <typename Layout, match_mode Mode, bool Exact>
+    void BM_libhit_bitmap(benchmark::State& state)
+    {
+        if (!is_libhit_mode_supported(Mode)) {
+            state.SkipWithMessage("CPU does not support this libhit instruction set");
+            return;
+        }
+
+        const std::size_t buf_size = static_cast<std::size_t>(state.range(0)) * kMiB;
+        constexpr bitmap_layout layout = std::is_same_v<Layout, tile_layout>
+            ? bitmap_layout::by_tile
+            : bitmap_layout::by_word;
+
+        auto& f = fixture();
+        const std::size_t hit_pos = f.prepare(buf_size);
+        const bitmap_gram_view bmp = f.prepare_bitmap(buf_size, layout);
+        if (bitmap_empty(bmp)) {
+            state.SkipWithError("bitmap: index build failed");
+            return;
+        }
+
+        const std::uint8_t* begin = f.buf.data();
+        const std::uint8_t* end = begin + buf_size;
+
+        std::vector<std::uint16_t> pattern;
+        const std::string& pat_str = Exact ? kExactPatternStr : kWildcardPatternStr;
+        if (parser_pattern(pat_str, pattern)) {
+            state.SkipWithError("bitmap: pattern parse failed");
+            return;
+        }
+
+        if (search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode) != begin + hit_pos) {
+            state.SkipWithError("bitmap: wrong match result");
+            return;
+        }
+
+        for (auto _ : state) {
+            const std::uint8_t* addr = search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode);
+            benchmark::DoNotOptimize(addr);
+        }
+
+        report_stats(state, buf_size);
+    }
+
+    // -----------------------------
     // libhat (BasedInc/libhat)
     // -----------------------------
     template <hat::detail::scan_mode Mode, bool Exact>
@@ -335,6 +413,76 @@ namespace
 
         report_stats(state, buf_size);
     }
+    void rewrite_iec_units(std::string& text)
+    {
+        static constexpr std::pair<std::string_view, std::string_view> kMap[] = {
+            { "Ki/s", "KiB/s" },
+            { "Mi/s", "MiB/s" },
+            { "Gi/s", "GiB/s" },
+            { "Ti/s", "TiB/s" },
+            { "Pi/s", "PiB/s" },
+            { "Ei/s", "EiB/s" },
+            { "Zi/s", "ZiB/s" },
+            { "Yi/s", "YiB/s" },
+        };
+        for (const auto& [from, to] : kMap) {
+            std::size_t pos = 0;
+            while ((pos = text.find(from, pos)) != std::string::npos) {
+                text.replace(pos, from.size(), to);
+                pos += to.size();
+            }
+        }
+    }
+
+    // Pass-through streambuf that rewrites IEC unit suffixes inline before
+    // forwarding each chunk to the real stream, preserving Win32 console
+    // colors (SetConsoleTextAttribute) and ANSI escape codes intact.
+    class iec_streambuf final : public std::streambuf
+    {
+    public:
+        explicit iec_streambuf(std::streambuf* target) : target_(target) {}
+
+    protected:
+        int_type overflow(int_type ch) override
+        {
+            if (traits_type::eq_int_type(ch, traits_type::eof()))
+                return traits_type::not_eof(ch);
+            return target_->sputc(static_cast<char>(ch));
+        }
+
+        std::streamsize xsputn(const char* s, std::streamsize count) override
+        {
+            std::string chunk(s, static_cast<std::size_t>(count));
+            rewrite_iec_units(chunk);
+            target_->sputn(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+            return count;
+        }
+
+        int sync() override
+        {
+            return target_->pubsync();
+        }
+
+    private:
+        std::streambuf* target_;
+    };
+
+    std::string fmt_iec_rate_from_gib(double gib_s)
+    {
+        static constexpr const char* kUnits[] = {
+            "GiB/s", "TiB/s", "PiB/s", "EiB/s", "ZiB/s", "YiB/s"
+        };
+        std::size_t idx = 0;
+        double val = gib_s;
+        while (val >= 1024.0 && idx + 1 < std::size(kUnits)) {
+            val /= 1024.0;
+            ++idx;
+        }
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(2) << val << kUnits[idx];
+        return oss.str();
+    }
+
     const char* libhit_mode_name(match_mode mode) noexcept
     {
         switch (mode) {
@@ -403,7 +551,13 @@ namespace
                 results_[{ key.suite, key.impl, key.threads, key.mib }] = gib_s;
             }
 
+            std::ostream& orig_out = GetOutputStream();
+            iec_streambuf sbuf(orig_out.rdbuf());
+            std::ostream wrapped(&sbuf);
+            SetOutputStream(&wrapped);
             benchmark::ConsoleReporter::ReportRuns(reports);
+            wrapped.flush();
+            SetOutputStream(&orig_out);
         }
 
         void Finalize() override
@@ -495,9 +649,9 @@ namespace
 
             constexpr int kImplW = 16;
             constexpr int kThrW = 4;
-            constexpr int kColW = 10;
+            constexpr int kColW = 13;
             const std::string title =
-                "Summary [" + suite + "] Throughput (GiB/s)   (* = fastest per thread/size)";
+                "Summary [" + suite + "] Throughput   (* = fastest per thread/size)";
             const int total_w = std::max<int>(
                 static_cast<int>(title.size()),
                 kImplW + kThrW + static_cast<int>(sizes.size()) * kColW + 3);
@@ -553,7 +707,7 @@ namespace
                         } else {
                             const bool is_best = (best[mib] > 0.0) &&
                                                  (std::fabs(it->second - best[mib]) < 1e-9);
-                            std::string cell = fmt_fixed(it->second, 2) + (is_best ? "*" : " ");
+                            std::string cell = fmt_iec_rate_from_gib(it->second) + (is_best ? "*" : " ");
                             out << std::right << std::setw(kColW) << cell;
                         }
                     }
@@ -704,6 +858,11 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Neon, false)
 BENCHMARK(BM_std_search_wildcard)
     ->Name("wildcard/std_search")->Apply(apply_compare_args);
 
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, match_mode::auto_select, false)
+    ->Name("wildcard/bitmap/tile")->Apply(apply_compare_args);
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, match_mode::auto_select, false)
+    ->Name("wildcard/bitmap/word")->Apply(apply_compare_args);
+
 // =========================================================================
 // Exact bytes benchmarks (allows STL vectorized std::search fast path)
 // =========================================================================
@@ -728,6 +887,11 @@ BENCHMARK_TEMPLATE(BM_libhat, hat::detail::scan_mode::Auto, true)
     ->Name("exact/libhat/auto")->Apply(apply_compare_args);
 BENCHMARK(BM_std_search_exact)
     ->Name("exact/std_search")->Apply(apply_compare_args);
+
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, match_mode::auto_select, true)
+    ->Name("exact/bitmap/tile")->Apply(apply_compare_args);
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, match_mode::auto_select, true)
+    ->Name("exact/bitmap/word")->Apply(apply_compare_args);
 
 int main(int argc, char** argv)
 {

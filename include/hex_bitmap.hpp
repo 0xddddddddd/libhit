@@ -23,13 +23,13 @@
  *
  * +------------------+----------------------+-----------------------------------+
  * |   file_header    |    counts[65536]     |    words[total_words * 65536]     |
- * |      (64 B)      |  (uint32_t, 256 KiB) |   (uint64_t, 1 bit = 1 page)      |
+ * |     (128 B)      |  (uint32_t, 256 KiB) |   (uint64_t, 1 bit = 1 page)      |
  * +------------------+----------------------+-----------------------------------+
- * 0x00000            0x00040                0x40040                            EOF
+ * 0x00000            0x00080                0x40080                            EOF
  *
- *   file_header : magic="HITIDX01", version=1, page_shift=10..16, data_size,
- *                 num_pages, num_chunks, flags, directory_offset=64,
- *                 payload_offset=0x40040, payload_bytes=total_words*65536*8
+ *   file_header : magic="hitbitmap", version=1, page_shift=10..16, data_size,
+ *                 num_pages, num_chunks, flags, directory_offset=128,
+ *                 payload_offset=0x40080, payload_bytes=total_words*65536*8
  *   counts[key] : total matched pages for 2-gram `key` (0x0000..0xFFFF)
  *   1 word      : 64 consecutive pages (64 bits); 65536 keys/word = 512 KiB/word
  *   total_words : ceil(num_pages / 64)
@@ -116,9 +116,9 @@ struct bitmap_gram
 
 namespace details
 {
-    // 8-byte ASCII signature identifying a libhit 2-gram bitmap index file.
-    inline constexpr std::array<std::uint8_t, 8> magic = {
-        'H', 'I', 'T', 'I', 'D', 'X', '0', '1'
+    // 16-byte ASCII signature (zero-padded) identifying a libhit 2-gram bitmap index file (.hit).
+    inline constexpr std::array<std::uint8_t, 16> magic = {
+        'h', 'i', 't', 'b', 'i', 't', 'm', 'a', 'p', 0, 0, 0, 0, 0, 0, 0
     };
 
     // Binary format version validated on load/bind to reject incompatible files.
@@ -151,19 +151,20 @@ namespace details
 
     struct file_header
     {
-        std::uint8_t  magic[8];         // Format signature ("HITIDX01").
+        std::uint8_t  magic[16];        // Format signature ("hitbitmap", zero-padded).
         std::uint32_t version;          // Binary format version (must equal format_version).
         std::uint32_t page_shift;       // Log2 of page size in bytes (10..16).
         std::uint64_t data_size;        // Byte size of the indexed source data.
         std::uint64_t num_pages;        // Total indexed pages: ceil(data_size / page_size).
         std::uint32_t num_chunks;       // Total logical chunks: ceil(num_pages / chunk_pages).
         std::uint32_t flags;            // Bitmask of flag_dense_bitmap, flag_cardinality, and layout flag.
-        std::uint64_t directory_offset; // Byte offset of counts[65536] from file start (always 64).
-        std::uint64_t payload_offset;   // Byte offset of bitmap words[] from file start (always 64 + 256 KiB).
+        std::uint64_t directory_offset; // Byte offset of counts[65536] from file start (always 128).
+        std::uint64_t payload_offset;   // Byte offset of bitmap words[] from file start (always 128 + 256 KiB).
         std::uint64_t payload_bytes;    // Byte size of bitmap payload (total_words * buckets * 8).
+        std::uint64_t reserved[7];      // Reserved for future header fields (zero-filled).
     };
 
-    static_assert(sizeof(file_header) == 64, "file_header must be 64 bytes");
+    static_assert(sizeof(file_header) == 128, "file_header must be 128 bytes");
 
     struct word_block_header
     {
@@ -211,7 +212,7 @@ namespace details
         return true;
     }
 
-    // Validates the fixed 64-byte header fields and expected section offsets.
+    // Validates the fixed 128-byte header fields and expected section offsets.
     inline bool valid_header(const file_header& hdr) noexcept
     {
         if (std::memcmp(hdr.magic, magic.data(), sizeof(hdr.magic)) != 0 ||

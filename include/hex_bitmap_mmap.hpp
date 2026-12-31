@@ -9,7 +9,7 @@
 * Standalone, Class-Free Read-Only File Mapping (Win32 / POSIX)
 *
 * Zero dependency on hex_bitmap.hpp or hex_match.hpp. Can map any offline file
-* (such as a .hitidx index or a target binary image) into read-only memory and
+* (such as a .hit index or a target binary image) into read-only memory and
 * compose with bitmap_view() / search_bitmap() / search_pattern().
 *
 * Quick start:
@@ -18,7 +18,7 @@
 *   #include <hex_bitmap.hpp>
 *
 *   bitmap_mmap mm{};
-*   if (mmap_open(mm, "module.hitidx")) {
+*   if (mmap_open(mm, "module.hit")) {
 *       bitmap_gram_view v = bitmap_view(mm.ptr, mm.size);
 *       auto* hit = search_bitmap(v, buf, "?? 8B ?? ?? 89 5C 24 ??");
 *       mmap_close(mm);

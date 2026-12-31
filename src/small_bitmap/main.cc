@@ -63,7 +63,7 @@ int main()
     assert(!bitmap_empty(bmp));
 
     // 2. Save to disk and release RAM copy before zero-copy MapViewOfFile / mmap open
-    const auto bmp_path = std::filesystem::temp_directory_path() / "libhit_small_bitmap.hitidx";
+    const auto bmp_path = std::filesystem::temp_directory_path() / "libhit_small_bitmap.hit";
     const bool saved = bitmap_save(bmp, bmp_path);
     assert(saved);
     bitmap_close(bmp);

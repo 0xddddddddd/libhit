@@ -82,7 +82,7 @@ inline void mmap_close(bitmap_mmap& m) noexcept
     }
 #else
     if (m.ptr && m.size > 0) {
-        munmap(const_cast<stduint8_t*>(m.ptr), m.size);
+        munmap(const_cast<std::uint8_t*>(m.ptr), m.size);
         m.ptr = nullptr;
     }
     if (m.fd >= 0) {

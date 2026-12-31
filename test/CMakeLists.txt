@@ -1,3 +1,6 @@
 add_executable(libhit_benchmark benchmark.cc)
 target_link_libraries(libhit_benchmark PRIVATE libhit benchmark::benchmark)
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+    target_link_options(libhit_benchmark PRIVATE /LARGEADDRESSAWARE)
+endif()
 set_property(TARGET libhit_benchmark PROPERTY FOLDER "test")

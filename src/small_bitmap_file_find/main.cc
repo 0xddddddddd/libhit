@@ -1,13 +1,63 @@
-﻿#include <chrono>
+﻿#include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
-#include <iomanip>
+#include <format>
 #include <iostream>
+#include <limits>
+#include <string>
 #include <string_view>
 
 #include <hex_bitmap_mmap.hpp>
 #include <hex_bitmap_utils.hpp>
+
+namespace
+{
+    void print_rule(char left, char fill, char mid, char right)
+    {
+        std::putchar(left);
+        for (int i = 0; i < 15; ++i)
+            std::putchar(fill);
+        std::putchar(mid);
+        for (int i = 0; i < 53; ++i)
+            std::putchar(fill);
+        std::printf("%c\n", right);
+    }
+
+    void print_row(const char* label, const std::string& value)
+    {
+        std::printf("| %-13s | %-51s |\n", label, value.c_str());
+    }
+
+    void print_time(const char* name, std::uint64_t ns)
+    {
+        std::printf("|   %-11s | %12llu | %11.3f | %9.3f | %10.6f |\n",
+                    name,
+                    static_cast<unsigned long long>(ns),
+                    ns / 1e3,
+                    ns / 1e6,
+                    ns / 1e9);
+    }
+
+    std::uint64_t elapsed_ns(std::chrono::steady_clock::time_point t0,
+                             std::chrono::steady_clock::time_point t1)
+    {
+        return static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
+    }
+
+    const std::uint8_t* run_query(const bitmap_gram_view& view,
+                                  const std::uint8_t* data_begin,
+                                  const std::uint8_t* data_end,
+                                  std::string_view pattern)
+    {
+        return bitmap_is_word_major(view)
+            ? search_bitmap<word_layout>(view, data_begin, data_end, pattern)
+            : search_bitmap<tile_layout>(view, data_begin, data_end, pattern);
+    }
+}
 
 int main()
 {
@@ -15,6 +65,11 @@ int main()
     std::filesystem::path hit_path = L"D:\\code\\libhit\\data\\target.hit";
     std::string_view pattern =
         "24 C7 ?? 6F B4 BF ?? 9E 59 54 86";
+
+    constexpr std::size_t warmup_iters = 16;
+    constexpr std::size_t warm_iters = 1000;
+
+    auto open_t0 = std::chrono::steady_clock::now();
 
     bitmap_mmap data_map{};
     if (!mmap_open(data_map, data_path)) {
@@ -37,37 +92,101 @@ int main()
         return 1;
     }
 
+    auto open_t1 = std::chrono::steady_clock::now();
+    std::uint64_t open_ns = elapsed_ns(open_t0, open_t1);
+
     const std::uint8_t* data_begin = data_map.ptr;
     const std::uint8_t* data_end = data_map.ptr + data_map.size;
 
-    auto start_time = std::chrono::steady_clock::now();
-    const std::uint8_t* hit = bitmap_is_word_major(view)
-        ? search_bitmap<word_layout>(view, data_begin, data_end, pattern)
-        : search_bitmap<tile_layout>(view, data_begin, data_end, pattern);
-    auto end_time = std::chrono::steady_clock::now();
+    // 1. Cold query (first pass right after mmap_open)
+    auto cold_t0 = std::chrono::steady_clock::now();
+    const std::uint8_t* cold_hit = run_query(view, data_begin, data_end, pattern);
+    auto cold_t1 = std::chrono::steady_clock::now();
+    std::uint64_t cold_ns = elapsed_ns(cold_t0, cold_t1);
 
-    double elapsed_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
-    double elapsed_us = std::chrono::duration<double, std::micro>(end_time - start_time).count();
+    // 2. Warmup + hot query statistics
+    volatile std::uintptr_t sink = 0;
+    for (std::size_t i = 0; i < warmup_iters; ++i)
+        sink = reinterpret_cast<std::uintptr_t>(run_query(view, data_begin, data_end, pattern));
 
-    std::cout << "layout   : " << (bitmap_is_word_major(view) ? "by_word" : "by_tile") << "\n";
-    std::cout << "page     : " << bitmap_page_size(view) << " B\n";
-    std::cout << "data     : " << data_map.size << " B\n";
-    std::cout << "index    : " << hit_map.size << " B\n";
-    std::cout << std::fixed << std::setprecision(3)
-              << "query    : " << elapsed_ms << " ms (" << elapsed_us << " us)\n";
+    std::uint64_t warm_total_ns = 0;
+    std::uint64_t warm_min_ns = (std::numeric_limits<std::uint64_t>::max)();
+    std::uint64_t warm_max_ns = 0;
+    std::size_t warm_pass = 0;
 
-    if (hit == data_end) {
-        std::cout << "result   : NOT FOUND\n";
-        mmap_close(hit_map);
-        mmap_close(data_map);
-        return 1;
+    for (std::size_t i = 0; i < warm_iters; ++i)
+    {
+        auto t0 = std::chrono::steady_clock::now();
+        const std::uint8_t* hit = run_query(view, data_begin, data_end, pattern);
+        auto t1 = std::chrono::steady_clock::now();
+
+        std::uint64_t dt = elapsed_ns(t0, t1);
+        warm_total_ns += dt;
+        warm_min_ns = std::min(warm_min_ns, dt);
+        warm_max_ns = std::max(warm_max_ns, dt);
+
+        if (hit != data_end && hit == cold_hit)
+            ++warm_pass;
+        sink = reinterpret_cast<std::uintptr_t>(hit);
     }
+    (void)sink;
 
-    std::size_t hit_offset = static_cast<std::size_t>(hit - data_begin);
-    std::cout << "result   : FOUND at 0x" << std::hex << std::uppercase << hit_offset
-              << std::dec << " (" << hit_offset << ")\n";
+    bool found = (cold_hit != data_end);
+    std::size_t hit_offset = found ? static_cast<std::size_t>(cold_hit - data_begin) : 0;
+    double data_mib = static_cast<double>(data_map.size) / (1024.0 * 1024.0);
+    double index_mib = static_cast<double>(hit_map.size) / (1024.0 * 1024.0);
+    std::uint64_t warm_avg_ns = warm_iters ? (warm_total_ns / warm_iters) : 0;
+    std::uint64_t query_total_ns = cold_ns + warm_total_ns;
+    std::uint64_t all_total_ns = open_ns + query_total_ns;
+    double cold_sec = cold_ns / 1e9;
+    double warm_total_mib = data_mib * static_cast<double>(warm_iters);
+    double warm_total_sec = warm_total_ns / 1e9;
+
+    std::printf("\n");
+    print_rule('+', '-', '-', '+');
+    std::printf("| %-67s |\n", "               libhit Bitmap File Find Summary");
+    print_rule('+', '-', '+', '+');
+    print_row("Layout", bitmap_is_word_major(view) ? "by_word" : "by_tile");
+    print_row("Page Size", std::format("{} B", bitmap_page_size(view)));
+    print_row("Data Size", std::format("{} B ({:.2f} MiB)", data_map.size, data_mib));
+    print_row("Index Size", std::format("{} B ({:.2f} MiB)", hit_map.size, index_mib));
+    print_row("Pattern", std::string(pattern));
+    print_row("Result", found
+        ? std::format("FOUND at 0x{:X} ({})", hit_offset, hit_offset)
+        : std::string("NOT FOUND"));
+    print_row("Warm Iters", std::format("{} (pass: {}/{})", warm_iters, warm_pass, warm_iters));
+
+    print_rule('+', '-', '+', '+');
+    std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Cold Query", "ns", "us", "ms", "s");
+    print_time("cold", cold_ns);
+
+    print_rule('+', '-', '+', '+');
+    std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Warm Query", "ns", "us", "ms", "s");
+    print_time("total", warm_total_ns);
+    print_time("avg", warm_avg_ns);
+    print_time("min", warm_min_ns == (std::numeric_limits<std::uint64_t>::max)() ? 0 : warm_min_ns);
+    print_time("max", warm_max_ns);
+
+    print_rule('+', '-', '+', '+');
+    std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Total Query", "ns", "us", "ms", "s");
+    print_time("mmap open", open_ns);
+    print_time("query total", query_total_ns);
+    print_time("total", all_total_ns);
+
+    print_rule('+', '-', '+', '+');
+    print_row("Throughput", std::format("cold: {:.2f} MiB in {:.3f} s ({:.2f} MiB/s)",
+                                        data_mib, cold_sec,
+                                        cold_sec > 0.0 ? data_mib / cold_sec : 0.0));
+    print_row("", std::format("warm: {:.2f} MiB in {:.3f} s ({:.2f} MiB/s)",
+                              warm_total_mib, warm_total_sec,
+                              warm_total_sec > 0.0 ? warm_total_mib / warm_total_sec : 0.0));
+
+    bool ok = found && (warm_pass == warm_iters);
+    print_rule('+', '-', '+', '+');
+    print_row("Status", ok ? "PASS" : "FAIL");
+    print_rule('+', '-', '+', '+');
 
     mmap_close(hit_map);
     mmap_close(data_map);
-    return 0;
+    return ok ? 0 : 1;
 }

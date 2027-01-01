@@ -143,7 +143,7 @@ namespace details
             const std::uint64_t beg = HEXBITMAP_PAGES_TO_BYTES(fp, ctx.page_shift);
             const std::size_t raw_len = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(pc, ctx.page_shift));
             const std::size_t rlen = static_cast<std::size_t>(
-                std::min<std::uint64_t>(raw_len + 3, static_cast<std::uint64_t>(ctx.size) - beg));
+                std::min<std::uint64_t>(raw_len + 1, static_cast<std::uint64_t>(ctx.size) - beg));
 
             ifs.clear();
             ifs.seekg(static_cast<std::streamoff>(beg), std::ios::beg);
@@ -388,7 +388,7 @@ namespace details
             return sync_file_with_source(bitmap_path, static_cast<std::size_t>(fsize), mode, [&data_fs](const build_input& ctx) {
                 const std::size_t max_word_bytes = HEXBITMAP_WORD_BYTES(ctx.page_shift);
                 return file_word_source{
-                    data_fs, ctx, std::make_unique_for_overwrite<std::uint8_t[]>(max_word_bytes + 3)
+                    data_fs, ctx, std::make_unique_for_overwrite<std::uint8_t[]>(max_word_bytes + 1)
                 };
             });
         }

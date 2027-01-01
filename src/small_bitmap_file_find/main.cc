@@ -9,6 +9,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <hex_bitmap_mmap.hpp>
 #include <hex_bitmap_utils.hpp>
@@ -51,7 +52,7 @@ namespace
     const std::uint8_t* run_query(const bitmap_gram_view& view,
                                   const std::uint8_t* data_begin,
                                   const std::uint8_t* data_end,
-                                  std::string_view pattern)
+                                  const std::vector<std::uint16_t>& pattern)
     {
         return bitmap_is_word_major(view)
             ? search_bitmap<word_layout>(view, data_begin, data_end, pattern)
@@ -65,6 +66,12 @@ int main()
     std::filesystem::path hit_path = L"D:\\code\\libhit\\data\\target.hit";
     std::string_view pattern =
         "24 C7 ?? 6F B4 BF ?? 9E 59 54 86";
+
+    std::vector<std::uint16_t> compiled_pattern;
+    if (parser_pattern(pattern, compiled_pattern)) {
+        std::cerr << "invalid pattern: " << pattern << "\n";
+        return 1;
+    }
 
     constexpr std::size_t warmup_iters = 16;
     constexpr std::size_t warm_iters = 1000;
@@ -100,14 +107,14 @@ int main()
 
     // 1. Cold query (first pass right after mmap_open)
     auto cold_t0 = std::chrono::steady_clock::now();
-    const std::uint8_t* cold_hit = run_query(view, data_begin, data_end, pattern);
+    const std::uint8_t* cold_hit = run_query(view, data_begin, data_end, compiled_pattern);
     auto cold_t1 = std::chrono::steady_clock::now();
     std::uint64_t cold_ns = elapsed_ns(cold_t0, cold_t1);
 
     // 2. Warmup + hot query statistics
     volatile std::uintptr_t sink = 0;
     for (std::size_t i = 0; i < warmup_iters; ++i)
-        sink = reinterpret_cast<std::uintptr_t>(run_query(view, data_begin, data_end, pattern));
+        sink = reinterpret_cast<std::uintptr_t>(run_query(view, data_begin, data_end, compiled_pattern));
 
     std::uint64_t warm_total_ns = 0;
     std::uint64_t warm_min_ns = (std::numeric_limits<std::uint64_t>::max)();
@@ -117,7 +124,7 @@ int main()
     for (std::size_t i = 0; i < warm_iters; ++i)
     {
         auto t0 = std::chrono::steady_clock::now();
-        const std::uint8_t* hit = run_query(view, data_begin, data_end, pattern);
+        const std::uint8_t* hit = run_query(view, data_begin, data_end, compiled_pattern);
         auto t1 = std::chrono::steady_clock::now();
 
         std::uint64_t dt = elapsed_ns(t0, t1);

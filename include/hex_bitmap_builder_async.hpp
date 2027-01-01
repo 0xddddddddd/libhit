@@ -595,11 +595,11 @@ private:
         scratch_buffer.counts.assign(details::buckets, 0);
 
         // In file-streaming mode, reuse one uninitialized per-worker input buffer sized
-        // for a full tile plus the +1 cross-page lookahead byte (4..16 MiB).
+        // for a full tile plus the +3 cross-page lookahead bytes (4..16 MiB).
         std::unique_ptr<std::uint8_t[]> slice_buffer;
         if (stream_from_file)
         {
-            std::size_t max_slice_bytes = details::tile_words * 64 * bitmap_plan.ctx.page_size + 1;
+            std::size_t max_slice_bytes = details::tile_words * 64 * bitmap_plan.ctx.page_size + 3;
             slice_buffer = std::make_unique_for_overwrite<std::uint8_t[]>(max_slice_bytes);
         }
 
@@ -622,7 +622,7 @@ private:
                     std::uint64_t slice_bytes =
                         static_cast<std::uint64_t>(word_count) * 64ULL * bitmap_plan.ctx.page_size;
                     std::size_t want_bytes = static_cast<std::size_t>(std::min<std::uint64_t>(
-                        slice_bytes + 1ULL,
+                        slice_bytes + 3ULL,
                         static_cast<std::uint64_t>(input_size) - slice_offset));
 
                     try

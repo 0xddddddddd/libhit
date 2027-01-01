@@ -260,8 +260,8 @@ namespace details
         const std::size_t beg = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(first_page, ctx.page_shift));
         const std::size_t raw_len = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(page_count, ctx.page_shift));
         const std::size_t data_len = (beg < ctx.size) ? std::min(raw_len, ctx.size - beg) : 0;
-        // Include the +1 cross-page boundary byte so edits at the start of the next word invalidate this hash.
-        const std::size_t hash_len = (beg < ctx.size) ? std::min(raw_len + 1, ctx.size - beg) : 0;
+        // Include the +3 cross-page boundary bytes so edits affecting cross-word 2/3/4-grams invalidate this hash.
+        const std::size_t hash_len = (beg < ctx.size) ? std::min(raw_len + 3, ctx.size - beg) : 0;
 
         details::word_block_header bh{};
         bh.hash = hash_block_64(ctx.bytes + beg, hash_len);
@@ -604,50 +604,100 @@ namespace details
         }
     };
 
-    using native_endian_traits = endian_traits<std::endian::native>;
+    static HEXMATCH_FORCEINLINE std::uint32_t load_le32(const std::uint8_t* p) noexcept
+    {
+        if constexpr (std::endian::native == std::endian::little) {
+            std::uint32_t v = 0;
+            std::memcpy(&v, p, sizeof(v));
+            return v;
+        } else {
+            return static_cast<std::uint32_t>(p[0])
+                | (static_cast<std::uint32_t>(p[1]) << 8)
+                | (static_cast<std::uint32_t>(p[2]) << 16)
+                | (static_cast<std::uint32_t>(p[3]) << 24);
+        }
+    }
 
-    // Extracts 8 overlapping 2-gram keys from the 9-byte window p[0..8]:
-    //   - `std::memcpy(&v, p, 8)` is a strict-aliasing & unaligned-safe 64-bit load
-    //     (compiles to a single `mov` on x86/ARM).
-    //   - The fixed 7-iteration loop is fully unrolled by -O2/-O3 into immediate shifts
-    //     (`shr reg, 8/16/24/32/40/48`), plus `key_tail` for the cross-word pair (p[7], p[8]).
+    static HEXMATCH_FORCEINLINE void mark_one_4(std::uint32_t v32,
+                                                std::uint8_t* stripe8,
+                                                std::uint8_t bit) noexcept
+    {
+        stripe8[hash_2gram(v32)] |= bit;
+        stripe8[hash_3gram(v32)] |= bit;
+        stripe8[hash_4gram(v32)] |= bit;
+    }
+
+    // Extracts 8 overlapping 2/3/4-gram windows starting at p[0..7] from the 11-byte
+    // span p[0..10] using two overlapping 64-bit loads (p[0..7] and p[3..10]) so no
+    // read ever touches past p[10].
     static HEXMATCH_FORCEINLINE void mark_8_bytes(const std::uint8_t* p,
                                                   std::uint8_t* stripe8,
                                                   std::uint8_t bit) noexcept
     {
-        std::uint64_t v;
-        std::memcpy(&v, p, sizeof(v));
+        if constexpr (std::endian::native == std::endian::little) {
+            std::uint64_t lo = 0;
+            std::uint64_t hi = 0;
+            std::memcpy(&lo, p, sizeof(lo));
+            std::memcpy(&hi, p + 3, sizeof(hi));
 
-        for (std::size_t k = 0; k < 7; ++k)
-            stripe8[native_endian_traits::key_at(v, k)] |= bit;
-        stripe8[native_endian_traits::key_tail(v, p[8])] |= bit;
+            for (std::size_t k = 0; k < 5; ++k)
+                mark_one_4(static_cast<std::uint32_t>(lo >> (k * 8)), stripe8, bit);
+            for (std::size_t k = 2; k < 5; ++k)
+                mark_one_4(static_cast<std::uint32_t>(hi >> (k * 8)), stripe8, bit);
+        } else {
+            for (std::size_t k = 0; k < 8; ++k)
+                mark_one_4(load_le32(p + k), stripe8, bit);
+        }
     }
 
-    // Marks all 2-grams starting at offsets [beg, end) into `stripe8` with `bit`.
-    // Safety contract: caller guarantees `end <= buffer_size - 1` (with `buffer_size >= 2`),
-    // so both `p[8]` (when `stop - p >= 8`) and `p[1]` (when `p < stop`) never read past
-    // `bytes[end] <= bytes[buffer_size - 1]`. Note `end` includes the cross-page boundary
-    // pair (page_end - 1, page_end) on non-final pages so cross-page matches are never missed.
+    // Marks all 2/3/4-grams starting in [beg, page_end) into `stripe8` with `bit`.
+    // Handles cross-page lookahead (up to +3 bytes into the next page) for interior
+    // pages and exact 3-gram/2-gram tail windows at the very end of the buffer (EOF).
     static inline void mark_page(const std::uint8_t* bytes,
+                                 std::size_t size,
                                  std::size_t beg,
-                                 std::size_t end,
+                                 std::size_t page_end,
                                  std::uint8_t* stripe8,
                                  std::uint8_t bit) noexcept
     {
-        const std::uint8_t* p = bytes + beg;
-        const std::uint8_t* stop = bytes + end;
+        std::size_t end4 = (size >= 4) ? std::min(size - 3, page_end) : 0;
+        if (beg < end4) {
+            const std::uint8_t* p = bytes + beg;
+            const std::uint8_t* stop = bytes + end4;
 
-        // Use pointer subtraction (`stop - p >= 8`) rather than `p + 8 <= stop`
-        // to avoid forming an out-of-bounds pointer past the end of the buffer.
-        for (; stop - p >= 8; p += 8)
-            mark_8_bytes(p, stripe8, bit);
+            // Use pointer subtraction (`stop - p >= 8`) rather than `p + 8 <= stop`
+            // to avoid forming an out-of-bounds pointer past the end of the buffer.
+            for (; stop - p >= 8; p += 8)
+                mark_8_bytes(p, stripe8, bit);
 
-        for (; p < stop; ++p)
-            stripe8[native_endian_traits::pair(p[0], p[1])] |= bit;
+            for (; p < stop; ++p)
+                mark_one_4(load_le32(p), stripe8, bit);
+        }
+
+        // Tail positions within the last 3 bytes of the buffer (executed at most once
+        // per buffer/slice at EOF so 2-byte and 3-byte matches at EOF are never missed).
+        if (size >= 3) {
+            std::size_t pos3 = size - 3;
+            if (pos3 >= beg && pos3 < page_end) {
+                std::uint32_t v = static_cast<std::uint32_t>(bytes[pos3])
+                    | (static_cast<std::uint32_t>(bytes[pos3 + 1]) << 8)
+                    | (static_cast<std::uint32_t>(bytes[pos3 + 2]) << 16);
+                stripe8[hash_2gram(v)] |= bit;
+                stripe8[hash_3gram(v)] |= bit;
+            }
+        }
+        if (size >= 2) {
+            std::size_t pos2 = size - 2;
+            if (pos2 >= beg && pos2 < page_end) {
+                std::uint32_t v = static_cast<std::uint32_t>(bytes[pos2])
+                    | (static_cast<std::uint32_t>(bytes[pos2 + 1]) << 8);
+                stripe8[hash_2gram(v)] |= bit;
+            }
+        }
     }
 
-    // Scans up to 8 pages into one 64 KiB byte stripe (1 bit per page per 2-gram).
-    // Uses a single unified `|= bit` loop so the hot scanner stays resident in the CPU uop cache (DSB).
+    // Scans up to 8 pages into one 32 KiB byte stripe (1 bit per page per bucket).
+    // Uses a single unified `|= bit` loop so the hot scanner stays resident in the CPU L1d/DSB.
     template <typename T>
     static inline void scan_8_pages(const build_input& ctx,
                                     std::size_t first_page,
@@ -658,8 +708,8 @@ namespace details
         for (std::size_t p = first_page; p < last_page; ++p) {
             std::uint8_t bit = static_cast<std::uint8_t>(1u << (p - first_page));
             std::size_t beg = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(p, ctx.page_shift));
-            std::size_t end = std::min(ctx.size - 1, beg + ctx.page_size);
-            mark_page(ctx.bytes, beg, end, stripe8, bit);
+            std::size_t page_end = beg + ctx.page_size;
+            mark_page(ctx.bytes, ctx.size, beg, page_end, stripe8, bit);
         }
     }
 

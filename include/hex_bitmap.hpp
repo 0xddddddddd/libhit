@@ -80,9 +80,9 @@
      ((static_cast<std::uint32_t>(minor) & 0xFFu) << 16) | \
      (static_cast<std::uint32_t>(patch) & 0xFFFFu))
 
-// Overridable binary format version (e.g. -DHEXBITMAP_FORMAT_VERSION=HEXBITMAP_MAKE_VERSION(1,1,1)).
+// Overridable binary format version (e.g. -DHEXBITMAP_FORMAT_VERSION=HEXBITMAP_MAKE_VERSION(2,1,0)).
 #ifndef HEXBITMAP_FORMAT_VERSION
-#   define HEXBITMAP_FORMAT_VERSION HEXBITMAP_MAKE_VERSION(1, 0, 0)
+#   define HEXBITMAP_FORMAT_VERSION HEXBITMAP_MAKE_VERSION(2, 1, 0)
 #endif
 
 // Shared bitmap geometry & offset macros.
@@ -181,8 +181,17 @@ namespace details
     // Binary format version validated on load/bind to reject incompatible files.
     inline constexpr std::uint32_t format_version = HEXBITMAP_FORMAT_VERSION;
 
-    // Total number of distinct 2-gram buckets (all possible 16-bit byte pairs: 0x0000..0xFFFF).
-    inline constexpr std::size_t buckets = 65536;
+    // Partitioned multi-gram bucket space (65536 total buckets, 512 KiB/word):
+    //   [    0, 16384) : 2-gram hash buckets (14-bit, fallback for 2-byte literal runs)
+    //   [16384, 32768) : 3-gram hash buckets (14-bit, 3-byte literal runs)
+    //   [32768, 65536) : 4-gram hash buckets (15-bit, >= 4-byte literal runs)
+    inline constexpr std::size_t bucket_2_offset = 0;
+    inline constexpr std::size_t bucket_2_bits   = 14;
+    inline constexpr std::size_t bucket_3_offset = 16384;
+    inline constexpr std::size_t bucket_3_bits   = 14;
+    inline constexpr std::size_t bucket_4_offset = 32768;
+    inline constexpr std::size_t bucket_4_bits   = 15;
+    inline constexpr std::size_t buckets         = 65536;
     // Byte size of the flat cardinality directory table (65536 * 4 B = 256 KiB).
     inline constexpr std::size_t counts_bytes = buckets * sizeof(std::uint32_t);
     // Number of pages per logical chunk (65536 = 1024 * 64, so 64-page words never split a chunk).
@@ -383,46 +392,97 @@ namespace details
         }
     };
 
-    // Packs two exact pattern entries into a native-order 2-gram bucket key.
-    inline std::uint16_t pack_2gram(std::uint16_t w0, std::uint16_t w1) noexcept
+    // Multiplicative hashes mapping little-endian byte windows
+    // v32 = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24) into disjoint bucket partitions.
+    static HEXMATCH_FORCEINLINE std::uint16_t hash_2gram(std::uint32_t v32) noexcept
     {
-        return endian_traits<std::endian::native>::pair(LOBYTE(w0), LOBYTE(w1));
+        std::uint32_t x = (v32 & 0xFFFFu) * 0x9E3779B1u;
+        return static_cast<std::uint16_t>(bucket_2_offset + (x >> (32 - bucket_2_bits)));
     }
 
-    // Represents one exact 2-gram found in the pattern along with its pattern
-    // offset, bucket key, and total matched page count from the index directory.
+    static HEXMATCH_FORCEINLINE std::uint16_t hash_3gram(std::uint32_t v32) noexcept
+    {
+        std::uint32_t x = (v32 & 0xFFFFFFu) * 0x85EBCA77u;
+        return static_cast<std::uint16_t>(bucket_3_offset + (x >> (32 - bucket_3_bits)));
+    }
+
+    static HEXMATCH_FORCEINLINE std::uint16_t hash_4gram(std::uint32_t v32) noexcept
+    {
+        std::uint32_t x = v32 * 0xC2B2AE3Du;
+        return static_cast<std::uint16_t>(bucket_4_offset + (x >> (32 - bucket_4_bits)));
+    }
+
+    // Represents one exact 2/3/4-gram extracted from the pattern along with its pattern
+    // offset, partitioned bucket key, and total matched page count from the directory.
     struct byte_pair
     {
-        std::size_t   off;   // Starting byte offset of this 2-gram within the pattern.
-        std::uint16_t key;   // Native-order 16-bit bucket key indexing counts[] and words[].
-        std::uint32_t count; // Number of indexed pages containing this 2-gram.
+        std::size_t   off;   // Starting byte offset of this n-gram within the pattern.
+        std::uint16_t key;   // Partitioned bucket key [0, 32768) indexing counts[] and words[].
+        std::uint32_t count; // Number of indexed pages containing this bucket key.
     };
 
-    // Extracts every consecutive pair of exact (non-wildcard) bytes from `pattern`,
-    // looks up its page cardinality, and records the rarest pair as the anchor.
-    // Returns false if any 2-gram has zero pages (proving the pattern cannot match).
-    // Returns true with an empty `grams` vector when no adjacent exact bytes exist
-    // (for example, alternating byte wildcards), signaling a full-scan fallback.
+    // Extracts all valid 2-gram, 3-gram, and 4-gram keys from every contiguous
+    // exact-byte run in `pattern` (each order hashes into its own disjoint bucket
+    // partition, acting as independent Bloom constraints so even short 3-4 byte
+    // runs get multi-hash filtering). Looks up each bucket's page cardinality and
+    // picks the globally rarest bucket as the anchor. Returns false immediately if
+    // any count is zero; returns true with empty `grams` when no 2+ exact-byte run
+    // exists (signaling a full-scan fallback).
     inline bool collect_grams(const bitmap_gram_view& bitmap,
                               const std::vector<std::uint16_t>& pattern,
                               std::vector<byte_pair>& grams,
                               std::size_t& anchor_idx)
     {
-        for (std::size_t i = 0; i + 1 < pattern.size(); ++i) {
-            // Skip any pair touching a byte or nibble wildcard.
-            if (!details::is_anchor(pattern[i]) || !details::is_anchor(pattern[i + 1]))
-                continue;
-
-            std::uint16_t key = pack_2gram(pattern[i], pattern[i + 1]);
+        auto push_gram = [&](std::size_t off, std::uint16_t key) -> bool {
             std::uint32_t count = bitmap.counts[key];
-            // A zero count guarantees this 2-gram is absent from the entire buffer.
             if (!count)
                 return false;
 
-            // Choose the least frequent 2-gram as the anchor to minimize candidate pages.
             if (grams.empty() || count < grams[anchor_idx].count)
                 anchor_idx = grams.size();
-            grams.push_back({ i, key, count });
+            grams.push_back({ off, key, count });
+            return true;
+        };
+
+        std::size_t pattern_len = pattern.size();
+        std::size_t i = 0;
+
+        while (i < pattern_len)
+        {
+            if (!details::is_anchor(pattern[i])) {
+                ++i;
+                continue;
+            }
+
+            std::size_t run_beg = i;
+            while (i < pattern_len && details::is_anchor(pattern[i]))
+                ++i;
+            std::size_t run_len = i - run_beg;
+
+            if (run_len < 2)
+                continue;
+
+            for (std::size_t p = run_beg; p + 1 < i; ++p)
+            {
+                std::uint32_t v = static_cast<std::uint32_t>(LOBYTE(pattern[p]))
+                    | (static_cast<std::uint32_t>(LOBYTE(pattern[p + 1])) << 8);
+                if (!push_gram(p, hash_2gram(v)))
+                    return false;
+
+                if (p + 2 < i)
+                {
+                    v |= (static_cast<std::uint32_t>(LOBYTE(pattern[p + 2])) << 16);
+                    if (!push_gram(p, hash_3gram(v)))
+                        return false;
+                }
+
+                if (p + 3 < i)
+                {
+                    v |= (static_cast<std::uint32_t>(LOBYTE(pattern[p + 3])) << 24);
+                    if (!push_gram(p, hash_4gram(v)))
+                        return false;
+                }
+            }
         }
         return true;
     }
@@ -619,6 +679,12 @@ namespace details
                 if (dist < page_size)
                     others.push_back(grams[i]);
             }
+
+            // Intersect rarest buckets first so dense 2/3-gram buckets are skipped
+            // whenever the sparser 4-gram constraints already eliminate the word.
+            std::sort(others.begin(), others.end(), [] (const byte_pair& a, const byte_pair& b) noexcept {
+                return a.count < b.count;
+            });
         }
 
         std::size_t total_words = bitmap.total_words;

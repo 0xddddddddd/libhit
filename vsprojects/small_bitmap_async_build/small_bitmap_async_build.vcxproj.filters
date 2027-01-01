@@ -11,7 +11,7 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\src\small_bitmap_thread\main.cc">
+    <ClCompile Include="..\..\src\small_bitmap_async_build\main.cc">
       <Filter>src</Filter>
     </ClCompile>
   </ItemGroup>

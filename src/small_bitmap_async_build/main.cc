@@ -15,7 +15,7 @@ int main()
     constexpr std::size_t page_size = 4096;
     constexpr std::size_t run_threads = 8;
     constexpr std::size_t queue_depth = 4;
-    constexpr auto        target_layout = bitmap_layout::by_word;
+    constexpr auto        target_layout = bitmap_layout::by_tile;
 
     std::uint64_t output_bytes = 0;
 

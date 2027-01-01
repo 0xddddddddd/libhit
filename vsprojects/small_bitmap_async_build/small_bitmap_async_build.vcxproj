@@ -19,7 +19,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\src\small_bitmap_thread\main.cc" />
+    <ClCompile Include="..\..\src\small_bitmap_async_build\main.cc" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\..\include\hex_bitmap.hpp" />
@@ -35,9 +35,9 @@
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{B3E8F192-7C4D-4A5E-9D12-6F3C8A4B2E71}</ProjectGuid>
-    <RootNamespace>small_bitmap_thread</RootNamespace>
+    <RootNamespace>small_bitmap_async_build</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
-    <ProjectName>small_bitmap_thread</ProjectName>
+    <ProjectName>small_bitmap_async_build</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">

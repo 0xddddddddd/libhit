@@ -110,19 +110,42 @@
 #   define HEXBITMAP_WORD_BYTES(shift) \
         (std::size_t{ 64 } << (shift))
 #endif
+#ifndef HEXBITMAP_ALIGN_UP
+#   define HEXBITMAP_ALIGN_UP(val, align) \
+        (((static_cast<std::uint64_t>(val)) + ((align) - 1)) & ~((static_cast<std::uint64_t>(align)) - 1))
+#endif
+// Alignment between file_header, counts directory, and bitmap payload (4 KiB page-aligned).
+// Override with -DHEXBITMAP_SECTION_ALIGN=1 for compact legacy offsets (0x80 / 0x40080).
+#ifndef HEXBITMAP_SECTION_ALIGN
+#   define HEXBITMAP_SECTION_ALIGN std::uint64_t{ 4096 }
+#endif
+#ifndef HEXBITMAP_DIRECTORY_OFFSET
+#   define HEXBITMAP_DIRECTORY_OFFSET \
+        HEXBITMAP_ALIGN_UP(sizeof(details::file_header), HEXBITMAP_SECTION_ALIGN)
+#endif
 #ifndef HEXBITMAP_HEADER_AND_COUNTS
 #   define HEXBITMAP_HEADER_AND_COUNTS \
-        (sizeof(details::file_header) + details::counts_bytes)
+        HEXBITMAP_ALIGN_UP(HEXBITMAP_DIRECTORY_OFFSET + details::counts_bytes, HEXBITMAP_SECTION_ALIGN)
 #endif
 #ifndef HEXBITMAP_WORD_BLOCK_OFFSET
 #   define HEXBITMAP_WORD_BLOCK_OFFSET(payload_off, w) \
         ((payload_off) + static_cast<std::uint64_t>(w) * details::word_stride_bytes)
 #endif
 
-enum class bitmap_layout
+namespace details
 {
-    by_tile,
-    by_word,
+    // Header flag bits describing payload encoding and metadata sections.
+    inline constexpr std::uint32_t flag_dense_bitmap = 1u;  // Uncompressed 1-bit-per-page bitmap payload.
+    inline constexpr std::uint32_t flag_word_major = 2u;    // Payload ordered as words[total_words][65536].
+    inline constexpr std::uint32_t flag_tile_major = 4u;    // Payload ordered as tiles of tile[65536][tw].
+    inline constexpr std::uint32_t flag_cardinality = 8u;   // Per-bucket uint32_t hit counts precede payload.
+    inline constexpr std::uint32_t flag_block_header = 16u; // Each word block starts with a 64-byte word_block_header (word-major only).
+}
+
+enum class bitmap_layout : std::uint32_t
+{
+    by_tile = details::flag_dense_bitmap | details::flag_cardinality | details::flag_tile_major,
+    by_word = details::flag_dense_bitmap | details::flag_cardinality | details::flag_word_major | details::flag_block_header,
 };
 
 struct tile_layout {};
@@ -157,13 +180,6 @@ namespace details
 
     // Binary format version validated on load/bind to reject incompatible files.
     inline constexpr std::uint32_t format_version = HEXBITMAP_FORMAT_VERSION;
-
-    // Header flag bits describing payload encoding and metadata sections.
-    inline constexpr std::uint32_t flag_dense_bitmap = 1u;  // Uncompressed 1-bit-per-page bitmap payload.
-    inline constexpr std::uint32_t flag_word_major = 2u;    // Payload ordered as words[total_words][65536].
-    inline constexpr std::uint32_t flag_tile_major = 4u;    // Payload ordered as tiles of tile[65536][tw].
-    inline constexpr std::uint32_t flag_cardinality = 8u;   // Per-bucket uint32_t hit counts precede payload.
-    inline constexpr std::uint32_t flag_block_header = 16u; // Each word block starts with a 64-byte word_block_header (word-major only).
 
     // Total number of distinct 2-gram buckets (all possible 16-bit byte pairs: 0x0000..0xFFFF).
     inline constexpr std::size_t buckets = 65536;
@@ -220,6 +236,16 @@ namespace details
     inline constexpr std::size_t word_hdr_u64       = word_header_bytes / sizeof(std::uint64_t);
     inline constexpr std::size_t word_stride_u64    = word_stride_bytes / sizeof(std::uint64_t);
 
+    inline constexpr std::size_t layout_word_bytes(std::uint32_t flags) noexcept
+    {
+        return (flags & flag_block_header) ? word_stride_bytes : word_payload_bytes;
+    }
+
+    inline constexpr std::size_t layout_word_bytes(bitmap_layout layout) noexcept
+    {
+        return layout_word_bytes(static_cast<std::uint32_t>(layout));
+    }
+
     // Converts a power-of-two page size in [1 KiB, 64 KiB] to its log2 shift.
     // Returns 0 if the page size is out of range or not a power of two.
     inline std::uint32_t page_size_to_shift(std::size_t page_size) noexcept
@@ -258,7 +284,7 @@ namespace details
             !is_valid_layout_flags(hdr.flags))
             return false;
 
-        return hdr.directory_offset == sizeof(file_header) &&
+        return hdr.directory_offset == HEXBITMAP_DIRECTORY_OFFSET &&
             hdr.payload_offset == HEXBITMAP_HEADER_AND_COUNTS;
     }
 
@@ -282,9 +308,7 @@ namespace details
             return false;
 
         std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(hdr.num_pages);
-        const std::uint64_t word_bytes = (hdr.flags & flag_block_header)
-            ? static_cast<std::uint64_t>(word_stride_bytes)
-            : static_cast<std::uint64_t>(word_payload_bytes);
+        std::uint64_t word_bytes = static_cast<std::uint64_t>(layout_word_bytes(hdr.flags));
         // Divide first to prevent uint64_t multiplication overflow when validating
         // that the payload stays within the 44-bit offset limit.
         if (total_words == 0 || total_words > offset_mask / word_bytes)

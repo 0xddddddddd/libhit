@@ -10,3 +10,7 @@
 	path = third-party/libhat
 	url = https://github.com/BasedInc/libhat.git
 	version = v0.11.1
+[submodule "third-party/asio"]
+	path = third-party/asio
+	url = https://github.com/chriskohlhoff/asio.git
+	version = asio-1-40-0

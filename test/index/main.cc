@@ -1,4 +1,4 @@
-#include <hex_bitmap_file.hpp>
+#include <hex_bitmap_mt.hpp>
 #include <hex_bitmap_mmap.hpp>
 
 #include <array>
@@ -474,7 +474,7 @@ int main()
 
         // Verify backward compatibility with legacy headerless word_layout buffer
         std::vector<std::uint8_t> legacy_buf(bitmap_bytes(idx_view));
-        std::memcpy(legacy_buf.data(), bitmap_raw_data(wm_view), sizeof(details::file_header) + details::counts_bytes);
+        std::memcpy(legacy_buf.data(), bitmap_raw_data(wm_view), HEXBITMAP_HEADER_AND_COUNTS);
         details::file_header legacy_hdr{};
         std::memcpy(&legacy_hdr, legacy_buf.data(), sizeof(legacy_hdr));
         legacy_hdr.flags &= ~details::flag_block_header;
@@ -825,6 +825,93 @@ int main()
 
         std::filesystem::remove(sync_path, sync_ec);
         std::filesystem::remove(data_path, sync_ec);
+    }
+
+    // --- Test 17: Multi-threaded build (memory + lock-free per-thread fstream file writes) ---
+    {
+        const auto mt_matches_mem = [](const bitmap_gram& a, const bitmap_gram& b) -> bool {
+            return !bitmap_empty(a) && !bitmap_empty(b) &&
+                   a.size == b.size &&
+                   std::memcmp(a.data.get(), b.data.get(), a.size) == 0;
+        };
+
+        // 17a. by_word (4 words on 1 MiB / 4 KiB pages) across threads=0/1/2/4
+        const bitmap_gram ref_word = bitmap_compiler::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word);
+        const bitmap_gram mt_w0 = bitmap_compiler_mt::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word, 0);
+        const bitmap_gram mt_w1 = bitmap_compiler_mt::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word, 1);
+        const bitmap_gram mt_w2 = bitmap_compiler_mt::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word, 2);
+        const bitmap_gram mt_w4 = bitmap_compiler_mt::build(buf, 4096, simd_mode::auto_select, bitmap_layout::by_word, 4);
+        check(mt_matches_mem(mt_w0, ref_word) &&
+              mt_matches_mem(mt_w1, ref_word) &&
+              mt_matches_mem(mt_w2, ref_word) &&
+              mt_matches_mem(mt_w4, ref_word),
+              "bitmap_compiler_mt::build(by_word) matches single-thread bit-for-bit (threads=0/1/2/4)");
+
+        // 17b. Lock-free multi-fstream build_to_file(by_word)
+        const auto mt_word_path = std::filesystem::temp_directory_path() / "libhit_mt_word.hit";
+        bitmap_mmap mt_mm{};
+        const bool mt_wfile_ok =
+            bitmap_compiler_mt::build_to_file(buf, mt_word_path, 4096, simd_mode::auto_select, bitmap_layout::by_word, 4) &&
+            mmap_open(mt_mm, mt_word_path) &&
+            mt_mm.size == ref_word.size &&
+            std::memcmp(mt_mm.ptr, ref_word.data.get(), ref_word.size) == 0;
+        mmap_close(mt_mm);
+        check(mt_wfile_ok, "bitmap_compiler_mt::build_to_file(by_word) lock-free writes match bit-for-bit");
+
+        // 17c. Multi-tile by_tile (5 MiB / 1 KiB pages = 5120 pages = 80 words = 2 tiles)
+        std::vector<std::uint8_t> big(5ULL * 1024ULL * 1024ULL);
+        std::mt19937_64 big_rng(0x17C0FFEEULL);
+        for (std::size_t i = 0; i < big.size(); i += sizeof(std::uint64_t)) {
+            const std::uint64_t v = big_rng();
+            std::memcpy(big.data() + i, &v, sizeof(v));
+        }
+        const bitmap_gram ref_tile = bitmap_compiler::build(big, 1024, simd_mode::auto_select, bitmap_layout::by_tile);
+        const bitmap_gram mt_t2 = bitmap_compiler_mt::build(big, 1024, simd_mode::auto_select, bitmap_layout::by_tile, 2);
+        check(mt_matches_mem(mt_t2, ref_tile),
+              "bitmap_compiler_mt::build(by_tile) multi-tile matches single-thread bit-for-bit");
+
+        const auto mt_tile_path = std::filesystem::temp_directory_path() / "libhit_mt_tile.hit";
+        const bool mt_tfile_ok =
+            bitmap_compiler_mt::build_to_file(big, mt_tile_path, 1024, simd_mode::auto_select, bitmap_layout::by_tile, 2) &&
+            mmap_open(mt_mm, mt_tile_path) &&
+            mt_mm.size == ref_tile.size &&
+            std::memcmp(mt_mm.ptr, ref_tile.data.get(), ref_tile.size) == 0;
+        mmap_close(mt_mm);
+        check(mt_tfile_ok, "bitmap_compiler_mt::build_to_file(by_tile) multi-tile lock-free writes match bit-for-bit");
+
+        // 17d. Asio coroutine disk-to-disk build_file_to_file (by_word & by_tile, Unicode path)
+        const auto mt_src_path = std::filesystem::temp_directory_path() / u8"libhit_mt_src_\u7d22\u5f15.bin";
+        const auto mt_f2f_word = std::filesystem::temp_directory_path() / u8"libhit_mt_f2f_word_\u7d22\u5f15.hit";
+        const auto mt_f2f_tile = std::filesystem::temp_directory_path() / u8"libhit_mt_f2f_tile_\u7d22\u5f15.hit";
+        {
+            std::ofstream src_ofs(mt_src_path, std::ios::binary | std::ios::trunc);
+            check(src_ofs && static_cast<bool>(src_ofs.write(
+                      reinterpret_cast<const char*>(big.data()),
+                      static_cast<std::streamsize>(big.size()))),
+                  "bitmap_compiler_mt test source file written");
+        }
+        const bitmap_gram ref_big_word = bitmap_compiler::build(big, 1024, simd_mode::auto_select, bitmap_layout::by_word);
+        const bool f2f_w_ok =
+            bitmap_compiler_mt::build_file_to_file(mt_src_path, mt_f2f_word, 1024, simd_mode::auto_select, bitmap_layout::by_word, 4) &&
+            mmap_open(mt_mm, mt_f2f_word) &&
+            mt_mm.size == ref_big_word.size &&
+            std::memcmp(mt_mm.ptr, ref_big_word.data.get(), ref_big_word.size) == 0;
+        mmap_close(mt_mm);
+        const bool f2f_t_ok =
+            bitmap_compiler_mt::build_file_to_file(mt_src_path, mt_f2f_tile, 1024, simd_mode::auto_select, bitmap_layout::by_tile, 4) &&
+            mmap_open(mt_mm, mt_f2f_tile) &&
+            mt_mm.size == ref_tile.size &&
+            std::memcmp(mt_mm.ptr, ref_tile.data.get(), ref_tile.size) == 0;
+        mmap_close(mt_mm);
+        check(f2f_w_ok && f2f_t_ok,
+              "bitmap_compiler_mt::build_file_to_file(by_word & by_tile, Unicode path) matches bit-for-bit");
+
+        std::error_code mt_ec;
+        std::filesystem::remove(mt_word_path, mt_ec);
+        std::filesystem::remove(mt_tile_path, mt_ec);
+        std::filesystem::remove(mt_src_path, mt_ec);
+        std::filesystem::remove(mt_f2f_word, mt_ec);
+        std::filesystem::remove(mt_f2f_tile, mt_ec);
     }
 
     std::error_code ec;

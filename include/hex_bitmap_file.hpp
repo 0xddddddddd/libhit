@@ -54,7 +54,7 @@ namespace details
 
         bool write_counts(const std::uint32_t* counts)
         {
-            ofs.seekp(static_cast<std::streamoff>(sizeof(details::file_header)), std::ios::beg);
+            ofs.seekp(static_cast<std::streamoff>(HEXBITMAP_DIRECTORY_OFFSET), std::ios::beg);
             ofs.write(reinterpret_cast<const char*>(counts), static_cast<std::streamsize>(counts_bytes));
             return static_cast<bool>(ofs);
         }
@@ -99,10 +99,10 @@ namespace details
         static constexpr bool skip_word(std::size_t, const details::word_block_header&) noexcept { return false; }
         template <typename T>
         bool emit_word(std::size_t, const details::word_block_header& bh,
-                       const std::uint8_t* s8, std::uint32_t* counts, bool nt)
+                       const std::uint8_t* planes, std::uint32_t* counts, bool nt)
         {
-            accumulate_counts_s8(s8, counts);
-            stream_store_traits<T>::pack_to_u64(s8, acquire_word_payload(bh), nt);
+            accumulate_counts_planes(planes, counts);
+            stream_store_traits<T>::pack_to_u64(planes, acquire_word_payload(bh), nt);
             return commit_word_with_header();
         }
         bool finish(const build_input&, std::uint64_t, std::uint32_t, std::uint32_t* counts)
@@ -209,15 +209,15 @@ namespace details
 
         template <typename T>
         bool emit_word(std::size_t w, const details::word_block_header& bh,
-                       const std::uint8_t* s8, std::uint32_t* counts, bool)
+                       const std::uint8_t* planes, std::uint32_t* counts, bool)
         {
-            pack_8_bytes_loop<T, store_cached>(s8, new_w);
+            pack_8_bytes_loop<T, store_cached>(planes, new_w);
             if (w < old_words) {
                 if (!read_at(block_off(w) + details::word_header_bytes, old_w, details::word_payload_bytes))
                     return false;
                 counts_changed |= apply_counts_delta(counts, old_w, new_w);
             } else {
-                accumulate_counts_s8(s8, counts);
+                accumulate_counts_planes(planes, counts);
                 counts_changed = true;
             }
             return write_at(block_off(w), &bh, sizeof(bh)) &&

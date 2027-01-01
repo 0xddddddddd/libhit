@@ -123,7 +123,6 @@ inline bool bitmap_reserve(bitmap_gram& bmp, std::size_t bytes)
         return true;
     bitmap_close(bmp);
     auto buf = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
-    std::memset(buf.get(), 0, bytes);
     bmp.data = std::move(buf);
     bmp.size = 0;
     bmp.cap = bytes;

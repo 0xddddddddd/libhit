@@ -86,9 +86,9 @@ enum class direct_open_mode
 };
 
 // Opens `file_path` for unbuffered asynchronous direct I/O and attaches the native
-// handle to `file`. Callers must ensure write offsets and lengths are sector-aligned
-// (typically 4 KiB). Both sharing flags are enabled on Windows so each coroutine can
-// open its own independent handle to write disjoint regions without a strand.
+// handle to `file`. Returns `false` on success, `true` on failure. Callers must ensure
+// write offsets and lengths are sector-aligned (typically 4 KiB). Both sharing flags are
+// enabled on Windows so each coroutine can open its own independent handle without a strand.
 template <typename F>
 inline bool open_direct_file(F& file,
                              const std::filesystem::path& file_path,
@@ -115,16 +115,16 @@ inline bool open_direct_file(F& file,
         nullptr);
     if (native_handle == INVALID_HANDLE_VALUE) {
         error_code.assign(static_cast<int>(::GetLastError()), asio::error::get_system_category());
-        return false;
+        return true;
     }
 
     // Ownership transfers to `file` only on success; close manually if assign fails.
     file.assign(native_handle, error_code);
     if (error_code) {
         ::CloseHandle(native_handle);
-        return false;
+        return true;
     }
-    return true;
+    return false;
 #else
     auto utf8_raw = file_path.u8string();
     std::string utf8_path(reinterpret_cast<const char*>(utf8_raw.data()), utf8_raw.size());
@@ -139,7 +139,7 @@ inline bool open_direct_file(F& file,
     int file_descriptor = ::open(utf8_path.c_str(), open_flags, 0644);
     if (file_descriptor < 0) {
         error_code.assign(errno, asio::error::get_system_category());
-        return false;
+        return true;
     }
 
     // macOS / BSD fallback when O_DIRECT is unavailable: disable page-cache buffering.
@@ -150,16 +150,17 @@ inline bool open_direct_file(F& file,
     file.assign(file_descriptor, error_code);
     if (error_code) {
         ::close(file_descriptor);
-        return false;
+        return true;
     }
-    return true;
+    return false;
 #endif
 }
 
 // Opens `file_path` for cached asynchronous sequential reads and attaches the native
-// handle to `file`. Deliberately keeps OS page-cache buffering enabled so arbitrary
-// slice sizes (including the +1 cross-page lookahead byte and unaligned tails) can be
-// read without sector-alignment constraints or full-file mmap/TLB teardown overhead.
+// handle to `file`. Returns `false` on success, `true` on failure. Deliberately keeps OS
+// page-cache buffering enabled so arbitrary slice sizes (including the +1 cross-page
+// lookahead byte and unaligned tails) can be read without sector-alignment constraints
+// or full-file mmap/TLB teardown overhead.
 template <typename F>
 inline bool open_async_read_file(F& file,
                                  const std::filesystem::path& file_path,
@@ -180,15 +181,15 @@ inline bool open_async_read_file(F& file,
         nullptr);
     if (native_handle == INVALID_HANDLE_VALUE) {
         error_code.assign(static_cast<int>(::GetLastError()), asio::error::get_system_category());
-        return false;
+        return true;
     }
 
     file.assign(native_handle, error_code);
     if (error_code) {
         ::CloseHandle(native_handle);
-        return false;
+        return true;
     }
-    return true;
+    return false;
 #else
     auto utf8_raw = file_path.u8string();
     std::string utf8_path(reinterpret_cast<const char*>(utf8_raw.data()), utf8_raw.size());
@@ -196,7 +197,7 @@ inline bool open_async_read_file(F& file,
     int file_descriptor = ::open(utf8_path.c_str(), O_RDONLY);
     if (file_descriptor < 0) {
         error_code.assign(errno, asio::error::get_system_category());
-        return false;
+        return true;
     }
 
 #   ifdef POSIX_FADV_SEQUENTIAL
@@ -206,13 +207,14 @@ inline bool open_async_read_file(F& file,
     file.assign(file_descriptor, error_code);
     if (error_code) {
         ::close(file_descriptor);
-        return false;
+        return true;
     }
-    return true;
+    return false;
 #endif
 }
 
 // Prepares a newly created file for out-of-order concurrent writes without admin privileges.
+// Returns `false` on success, `true` on failure.
 // On Windows (NTFS/ReFS), marking the empty file sparse BEFORE extending EOF turns
 // [0, byte_count) into a sparse range; otherwise, writing at high offsets forces NTFS
 // to synchronously zero-fill all skipped bytes below the write offset (doubling disk I/O
@@ -227,7 +229,7 @@ inline bool try_prealloc_fast(asio::random_access_file& file, std::uint64_t byte
     // hEvent prevents Windows from posting the completion packet to Asio's IOCP.
     HANDLE sync_event = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (sync_event == nullptr)
-        return false;
+        return true;
 
     OVERLAPPED overlapped{};
     overlapped.hEvent = reinterpret_cast<HANDLE>(
@@ -246,17 +248,17 @@ inline bool try_prealloc_fast(asio::random_access_file& file, std::uint64_t byte
 
     ::CloseHandle(sync_event);
     if (!sparse_ok)
-        return false;
+        return true;
 
     FILE_END_OF_FILE_INFO eof{};
     eof.EndOfFile.QuadPart = static_cast<LONGLONG>(byte_count);
-    return ::SetFileInformationByHandle(native_handle, FileEndOfFileInfo, &eof, sizeof(eof)) != 0;
+    return ::SetFileInformationByHandle(native_handle, FileEndOfFileInfo, &eof, sizeof(eof)) == 0;
 #elif defined(__linux__)
-    return ::fallocate(file.native_handle(), 0, 0, static_cast<off_t>(byte_count)) == 0;
+    return ::fallocate(file.native_handle(), 0, 0, static_cast<off_t>(byte_count)) != 0;
 #else
     (void)file;
     (void)byte_count;
-    return false;
+    return true;
 #endif
 }
 
@@ -285,6 +287,7 @@ public:
         on_progress = std::move(callback);
     }
 
+    // Returns `false` on success, `true` on failure.
     bool init(const std::filesystem::path& hit_path,
               std::size_t input_size,
               std::size_t page_size = 4096,
@@ -293,7 +296,7 @@ public:
               std::size_t queue_depth = 8)
     {
         if (!details::make_plan(input_size, page_size, target_layout, bitmap_plan))
-            return false;
+            return true;
 
         has_failed.store(false, std::memory_order_relaxed);
         this->hit_path = hit_path;
@@ -354,6 +357,34 @@ public:
                        asio::detached);
     }
 
+    // Coroutine entry points for non-blocking stateless callers that already drive
+    // `io_context`: awaits all workers + counts directory writeback and returns
+    // `false` on success, `true` on failure.
+    asio::awaitable<bool> build_async(const void* src_data,
+                                      std::size_t src_size,
+                                      simd_mode simd = simd_mode::auto_select,
+                                      progress_callback progress = {})
+    {
+        if (progress)
+            on_progress = std::move(progress);
+
+        completed_bytes = HEXBITMAP_HEADER_AND_COUNTS;
+
+        co_return co_await build_task_all(src_data, src_size, std::filesystem::path{}, simd);
+    }
+
+    asio::awaitable<bool> build_async(std::filesystem::path src_path,
+                                      simd_mode simd = simd_mode::auto_select,
+                                      progress_callback progress = {})
+    {
+        if (progress)
+            on_progress = std::move(progress);
+
+        completed_bytes = HEXBITMAP_HEADER_AND_COUNTS;
+
+        co_return co_await build_task_all(nullptr, bitmap_plan.ctx.size, std::move(src_path), simd);
+    }
+
     bool failed() const noexcept { return has_failed.load(std::memory_order_acquire); }
     std::uint64_t file_bytes() const noexcept { return bitmap_plan.file_bytes; }
 
@@ -373,8 +404,8 @@ private:
         asio::random_access_file fp(io_context);
         direct_open_mode open_mode = existing ? direct_open_mode::open_write : direct_open_mode::create_write;
 
-        if (!open_direct_file(fp, hit_path, open_mode, ec))
-            return false;
+        if (open_direct_file(fp, hit_path, open_mode, ec))
+            return true;
 
         if (!existing)
             try_prealloc_fast(fp, bitmap_plan.file_bytes);
@@ -389,24 +420,24 @@ private:
         try
         {
             return fp.write_some_at(0,
-                                    asio::buffer(header_buffer.data(), header_buffer.size())) != 0;
+                                    asio::buffer(header_buffer.data(), header_buffer.size())) == 0;
         }
         catch (const std::exception&)
         {
             fp.close();
         }
 
-        return false;
+        return true;
     }
 
-    asio::awaitable<void> build_task_all(const void* src_data,
+    asio::awaitable<bool> build_task_all(const void* src_data,
                                          std::size_t src_size,
                                          std::filesystem::path src_path,
                                          simd_mode simd)
     {
         std::size_t total_tasks = (bitmap_plan.total_words + details::tile_words - 1) / details::tile_words;
         if (total_tasks == 0 || inflight_tasks == 0)
-            co_return;
+            co_return true;
 
         bool stream_from_file = (src_data == nullptr);
 
@@ -422,10 +453,10 @@ private:
                 asio::error_code ec;
                 worker_files.emplace_back(io_context);
                 {
-                    if (!open_direct_file(worker_files.back(), hit_path, direct_open_mode::open_write, ec))
+                    if (open_direct_file(worker_files.back(), hit_path, direct_open_mode::open_write, ec))
                     {
                         has_failed.store(true, std::memory_order_release);
-                        co_return;
+                        co_return true;
                     }
                 }
             }
@@ -440,10 +471,10 @@ private:
                     asio::error_code ec;
                     worker_in_files.emplace_back(io_context);
                     {
-                        if (!open_async_read_file(worker_in_files.back(), src_path, ec))
+                        if (open_async_read_file(worker_in_files.back(), src_path, ec))
                         {
                             has_failed.store(true, std::memory_order_release);
-                            co_return;
+                            co_return true;
                         }
                     }
                 }
@@ -483,7 +514,7 @@ private:
         }
 
         if (ops.empty())
-            co_return;
+            co_return true;
 
         // Suspend until every worker coroutine has exited (normally or via exception).
         try
@@ -504,7 +535,7 @@ private:
         }
 
         if (has_failed.load(std::memory_order_acquire))
-            co_return;
+            co_return true;
 
         // Reduce per-worker 2-gram histograms into the single 256 KiB directory table
         // and reuse `worker_files[0]` to write it back before closing all handles together.
@@ -521,6 +552,8 @@ private:
 
             co_await build_task_counts_dir(worker_files[0], total_counts);
         }
+
+        co_return failed();
     }
 
     // Writes the final 256 KiB counts[65536] table to HEXBITMAP_DIRECTORY_OFFSET (0x1000).
@@ -703,6 +736,7 @@ namespace details
         worker_threads.clear();
     }
 
+    // All stateless helpers below follow the C-style convention: `false` on success, `true` on failure.
     static inline bool build_to_file_async_impl(const void* data,
                                                 std::size_t size,
                                                 const std::filesystem::path& hit_path,
@@ -714,21 +748,21 @@ namespace details
                                                 bitmap_workflow::progress_callback progress)
     {
         if (!data || size < 2)
-            return false;
+            return true;
 
         std::size_t run_threads = resolve_run_threads(threads);
 
         asio::io_context io_context;
         bitmap_workflow workflow(io_context);
 
-        if (!workflow.init(hit_path, size, page_size, layout, run_threads, queue_depth))
-            return false;
+        if (workflow.init(hit_path, size, page_size, layout, run_threads, queue_depth))
+            return true;
 
         workflow.start(data, size, mode, std::move(progress));
 
         build_dispatch(io_context, run_threads);
 
-        return !workflow.failed();
+        return workflow.failed();
     }
 
     static inline bool build_file_async_impl(const std::filesystem::path& target_path,
@@ -744,26 +778,82 @@ namespace details
         std::uint64_t file_size = std::filesystem::file_size(target_path, ec);
 
         if (ec || file_size < 2 || file_size >(std::numeric_limits<std::size_t>::max)())
-            return false;
+            return true;
 
         std::size_t run_threads = resolve_run_threads(threads);
 
         asio::io_context io_context;
         bitmap_workflow workflow(io_context);
 
-        if (!workflow.init(hit_path,
-                           static_cast<std::size_t>(file_size),
-                           page_size,
-                           layout,
-                           run_threads,
-                           queue_depth))
-            return false;
+        if (workflow.init(hit_path,
+                          static_cast<std::size_t>(file_size),
+                          page_size,
+                          layout,
+                          run_threads,
+                          queue_depth))
+            return true;
 
         workflow.start(target_path, mode, std::move(progress));
 
         build_dispatch(io_context, run_threads);
 
-        return !workflow.failed();
+        return workflow.failed();
+    }
+
+    // Coroutine implementations for non-blocking stateless interfaces. Paths and callbacks
+    // are taken by value so the coroutine frame owns them safely across suspension points.
+    // Returns `false` on success, `true` on failure.
+    static inline asio::awaitable<bool> async_build_to_file_coro(asio::io_context& io_context,
+                                                                 const void* data,
+                                                                 std::size_t size,
+                                                                 std::filesystem::path hit_path,
+                                                                 std::size_t page_size,
+                                                                 simd_mode mode,
+                                                                 bitmap_layout layout,
+                                                                 std::size_t threads,
+                                                                 std::size_t queue_depth,
+                                                                 bitmap_workflow::progress_callback progress)
+    {
+        if (!data || size < 2)
+            co_return true;
+
+        std::size_t run_threads = resolve_run_threads(threads);
+
+        bitmap_workflow workflow(io_context);
+        if (workflow.init(hit_path, size, page_size, layout, run_threads, queue_depth))
+            co_return true;
+
+        co_return co_await workflow.build_async(data, size, mode, std::move(progress));
+    }
+
+    static inline asio::awaitable<bool> async_build_file_coro(asio::io_context& io_context,
+                                                              std::filesystem::path target_path,
+                                                              std::filesystem::path hit_path,
+                                                              std::size_t page_size,
+                                                              simd_mode mode,
+                                                              bitmap_layout layout,
+                                                              std::size_t threads,
+                                                              std::size_t queue_depth,
+                                                              bitmap_workflow::progress_callback progress)
+    {
+        std::error_code ec;
+        std::uint64_t file_size = std::filesystem::file_size(target_path, ec);
+
+        if (ec || file_size < 2 || file_size >(std::numeric_limits<std::size_t>::max)())
+            co_return true;
+
+        std::size_t run_threads = resolve_run_threads(threads);
+
+        bitmap_workflow workflow(io_context);
+        if (workflow.init(hit_path,
+                          static_cast<std::size_t>(file_size),
+                          page_size,
+                          layout,
+                          run_threads,
+                          queue_depth))
+            co_return true;
+
+        co_return co_await workflow.build_async(std::move(target_path), mode, std::move(progress));
     }
 }
 
@@ -815,6 +905,73 @@ struct bitmap_compiler_async
         return details::build_file_async_impl(target_path, hit_path, page_size, mode, layout,
                                               threads, queue_depth, std::move(progress));
     }
+
+    // Non-blocking Asio entry points supporting both `co_await` (default token:
+    // `asio::use_awaitable`) and any Asio CompletionToken (callback `(std::exception_ptr, bool)`,
+    // `asio::use_future`, `asio::detached`, `asio::deferred`, etc.).
+    // Caller must keep `data` alive until the asynchronous build completes.
+    template <typename CompletionToken = asio::use_awaitable_t<>>
+    static auto async_build_to_file(asio::io_context& io_context,
+                                    const void* data,
+                                    std::size_t size,
+                                    const std::filesystem::path& hit_path,
+                                    std::size_t page_size = 4096,
+                                    simd_mode mode = simd_mode::auto_select,
+                                    bitmap_layout layout = bitmap_layout::by_word,
+                                    std::size_t threads = 0,
+                                    std::size_t queue_depth = 8,
+                                    progress_callback progress = {},
+                                    CompletionToken&& token = asio::use_awaitable_t<>{})
+    {
+        auto async_exec = asio::require(io_context.get_executor(), asio::execution::blocking.never);
+        return asio::co_spawn(
+            async_exec,
+            details::async_build_to_file_coro(io_context, data, size, hit_path,
+                                              page_size, mode, layout,
+                                              threads, queue_depth, std::move(progress)),
+            std::forward<CompletionToken>(token));
+    }
+
+    template <typename V, typename CompletionToken = asio::use_awaitable_t<>>
+        requires details::is_container_buffer_v<V>
+    static auto async_build_to_file(asio::io_context& io_context,
+                                    const V& range,
+                                    const std::filesystem::path& hit_path,
+                                    std::size_t page_size = 4096,
+                                    simd_mode mode = simd_mode::auto_select,
+                                    bitmap_layout layout = bitmap_layout::by_word,
+                                    std::size_t threads = 0,
+                                    std::size_t queue_depth = 8,
+                                    progress_callback progress = {},
+                                    CompletionToken&& token = asio::use_awaitable_t<>{})
+    {
+        auto bytes = details::to_byte_range(range);
+        return async_build_to_file(io_context, bytes.data(), bytes.size(),
+                                   hit_path, page_size, mode, layout,
+                                   threads, queue_depth, std::move(progress),
+                                   std::forward<CompletionToken>(token));
+    }
+
+    template <typename CompletionToken = asio::use_awaitable_t<>>
+    static auto async_build_file(asio::io_context& io_context,
+                                 const std::filesystem::path& target_path,
+                                 const std::filesystem::path& hit_path,
+                                 std::size_t page_size = 4096,
+                                 simd_mode mode = simd_mode::auto_select,
+                                 bitmap_layout layout = bitmap_layout::by_word,
+                                 std::size_t threads = 0,
+                                 std::size_t queue_depth = 8,
+                                 progress_callback progress = {},
+                                 CompletionToken&& token = asio::use_awaitable_t<>{})
+    {
+        auto async_exec = asio::require(io_context.get_executor(), asio::execution::blocking.never);
+        return asio::co_spawn(
+            async_exec,
+            details::async_build_file_coro(io_context, target_path, hit_path,
+                                           page_size, mode, layout,
+                                           threads, queue_depth, std::move(progress)),
+            std::forward<CompletionToken>(token));
+    }
 };
 
 inline bool build_bitmap_async(const void* data,
@@ -857,6 +1014,62 @@ inline bool build_bitmap_async(const std::filesystem::path& target_path,
 {
     return bitmap_compiler_async::build_file(target_path, hit_path, page_size, mode, layout,
                                              threads, queue_depth, std::move(progress));
+}
+
+template <typename CompletionToken = asio::use_awaitable_t<>>
+inline auto build_bitmap_async(asio::io_context& io_context,
+                               const void* data,
+                               std::size_t size,
+                               const std::filesystem::path& hit_path,
+                               std::size_t page_size = 4096,
+                               simd_mode mode = simd_mode::auto_select,
+                               bitmap_layout layout = bitmap_layout::by_word,
+                               std::size_t threads = 0,
+                               std::size_t queue_depth = 8,
+                               bitmap_workflow::progress_callback progress = {},
+                               CompletionToken&& token = asio::use_awaitable_t<>{})
+{
+    return bitmap_compiler_async::async_build_to_file(io_context, data, size, hit_path,
+                                                      page_size, mode, layout,
+                                                      threads, queue_depth, std::move(progress),
+                                                      std::forward<CompletionToken>(token));
+}
+
+template <typename V, typename CompletionToken = asio::use_awaitable_t<>>
+    requires details::is_container_buffer_v<V>
+inline auto build_bitmap_async(asio::io_context& io_context,
+                               const V& range,
+                               const std::filesystem::path& hit_path,
+                               std::size_t page_size = 4096,
+                               simd_mode mode = simd_mode::auto_select,
+                               bitmap_layout layout = bitmap_layout::by_word,
+                               std::size_t threads = 0,
+                               std::size_t queue_depth = 8,
+                               bitmap_workflow::progress_callback progress = {},
+                               CompletionToken&& token = asio::use_awaitable_t<>{})
+{
+    return bitmap_compiler_async::async_build_to_file(io_context, range, hit_path,
+                                                      page_size, mode, layout,
+                                                      threads, queue_depth, std::move(progress),
+                                                      std::forward<CompletionToken>(token));
+}
+
+template <typename CompletionToken = asio::use_awaitable_t<>>
+inline auto build_bitmap_async(asio::io_context& io_context,
+                               const std::filesystem::path& target_path,
+                               const std::filesystem::path& hit_path,
+                               std::size_t page_size = 4096,
+                               simd_mode mode = simd_mode::auto_select,
+                               bitmap_layout layout = bitmap_layout::by_word,
+                               std::size_t threads = 0,
+                               std::size_t queue_depth = 8,
+                               bitmap_workflow::progress_callback progress = {},
+                               CompletionToken&& token = asio::use_awaitable_t<>{})
+{
+    return bitmap_compiler_async::async_build_file(io_context, target_path, hit_path,
+                                                   page_size, mode, layout,
+                                                   threads, queue_depth, std::move(progress),
+                                                   std::forward<CompletionToken>(token));
 }
 
 #endif

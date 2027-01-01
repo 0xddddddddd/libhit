@@ -20,14 +20,14 @@ int main()
     std::uint64_t output_bytes = 0;
 
     auto start_time = std::chrono::steady_clock::now();
-    bool ok = bitmap_compiler_async::build_file(input_path,
-                                                output_path,
-                                                page_size,
-                                                simd_mode::auto_select,
-                                                target_layout,
-                                                run_threads,
-                                                queue_depth,
-                                                [&] (std::uint64_t completed_bytes, std::uint64_t total_bytes)
+    bool failed = bitmap_compiler_async::build_file(input_path,
+                                                    output_path,
+                                                    page_size,
+                                                    simd_mode::auto_select,
+                                                    target_layout,
+                                                    run_threads,
+                                                    queue_depth,
+                                                    [&] (std::uint64_t completed_bytes, std::uint64_t total_bytes)
     {
         output_bytes = total_bytes;
         double percent = total_bytes > 0
@@ -39,7 +39,7 @@ int main()
     auto end_time = std::chrono::steady_clock::now();
 
     std::cout << "\n";
-    if (!ok) {
+    if (failed) {
         std::cerr << "build_file failed\n";
         return 1;
     }

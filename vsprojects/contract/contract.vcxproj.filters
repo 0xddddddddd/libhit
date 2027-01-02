@@ -19,5 +19,8 @@
     <ClCompile Include="..\..\test\contract\main.cc">
       <Filter>src</Filter>
     </ClCompile>
+    <ClCompile Include="..\..\third-party\googletest\googletest\src\gtest-all.cc">
+      <Filter>src</Filter>
+    </ClCompile>
   </ItemGroup>
 </Project>

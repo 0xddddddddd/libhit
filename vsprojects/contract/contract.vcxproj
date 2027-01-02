@@ -25,6 +25,11 @@
     <ClCompile Include="..\..\test\contract\main.cc" />
     <ClCompile Include="..\..\third-party\googletest\googletest\src\gtest-all.cc" />
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\third-party\googletest\vsprojects\googletest\gtest.vcxproj">
+      <Project>{58c5f030-f214-3f15-8e40-907ce378ee1b}</Project>
+    </ProjectReference>
+  </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>

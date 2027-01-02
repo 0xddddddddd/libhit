@@ -18,3 +18,7 @@
 	path = third-party/googletest
 	url = https://github.com/google/googletest.git
 	version = v1.18.0
+[submodule "third-party/capstone"]
+	path = third-party/capstone
+	url = https://github.com/capstone-engine/capstone.git
+	version = 6.0.0-Alpha11

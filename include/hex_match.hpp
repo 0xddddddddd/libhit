@@ -1104,14 +1104,14 @@ namespace details
                 acc = vsubq_u8(acc, vceqq_u8(vld1q_u8(p + k * 16), needle));
             }
         }
-#   if HEXMATCH_ARCH_ARM64
+#if HEXMATCH_ARCH_ARM64
         return static_cast<std::uint32_t>(vaddlvq_u8(acc));
-#   else
+#else
         const uint16x8_t s16 = vpaddlq_u8(acc);
         const uint32x4_t s32 = vpaddlq_u16(s16);
         const uint64x2_t s64 = vpaddlq_u32(s32);
         return static_cast<std::uint32_t>(vgetq_lane_u64(s64, 0) + vgetq_lane_u64(s64, 1));
-#   endif
+#endif
 #else
         std::uint32_t count = 0;
         for (std::size_t c = 0; c < 8; ++c) {
@@ -2408,51 +2408,26 @@ namespace details
     template <typename T>
     struct scanner
     {
-        template <typename R, typename F>
-        static inline bool search_pattern(std::uint8_t* start,                       // Start address of the scan range
-                                          std::uint8_t* end,                         // End address of the scan range (exclusive)
-                                          const std::vector<std::uint16_t>& keyword, // Pre-parsed pattern words, each is (mask << 8 | pattern)
-                                          std::size_t index,                         // One-based index: which match to use when the pattern occurs multiple times
-                                          std::size_t offset,                        // Byte offset from the match start; result is computed at (match + offset)
-                                          std::size_t size,                          // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
-                                          match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
-                                          R& address,                                // Output: the resulting value or address (pointer or integer type)
-                                          F&& filter                                 // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searchin
-        )
+        // Scans [start, end) using a pre-prepared matcher context and hoisted anchor
+        // broadcasts so multi-window callers (e.g., hex_bitmap.hpp) pay preparation
+        // cost once per query instead of once per candidate page.
+        template <typename R, typename C, typename V, typename F>
+        static inline bool search_pattern_impl(std::uint8_t* start,
+                                               std::uint8_t* end,
+                                               std::size_t pat_len,
+                                               std::size_t anchor_prev_off,
+                                               std::size_t anchor_next_off,
+                                               const V& anchor_v_prev,
+                                               const V& anchor_v_next,
+                                               const C& matcher_context,
+                                               std::size_t index,
+                                               std::size_t offset,
+                                               std::size_t size,
+                                               match_type type,
+                                               R& address,
+                                               F&& filter)
         {
             constexpr std::size_t stride = details::scan_traits<T>::stride;
-
-            if (start >= end || keyword.empty() ||
-                keyword.size() > static_cast<std::size_t>(end - start)) {
-                return true;
-            }
-
-            // Require at least two exact-byte anchors for the dual-anchor
-            // pre-filter. A pattern with 0 or 1 exact anchors would either have
-            // no anchor at all or force both anchor offsets to be identical
-            // (degenerate single-anchor scan, no dual-anchor filtering).
-            // Return true here, following this library's inverted convention:
-            // true = rejected / not found, false = success.
-            if (std::ranges::count_if(keyword, details::is_anchor) < 2)
-                return true;
-
-            std::size_t anchor_prev_off = 0;
-            std::size_t anchor_next_off = 0;
-
-            if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off))
-                return true;
-
-            auto matcher_context = details::matcher<T>::prepare(keyword);
-
-            // Exact byte values of the two chosen anchors (mask == 0xFF).
-            // Extracted from the low byte of each pattern word.
-            std::uint8_t anchor_b_prev = LOBYTE(keyword[anchor_prev_off]);
-            std::uint8_t anchor_b_next = LOBYTE(keyword[anchor_next_off]);
-
-            // Each anchor byte broadcast across all lanes of a SIMD register (or SWAR word)
-            // for parallel equality checks in cmpeq_mask() / cmpeq_mask64().
-            auto anchor_v_prev = details::simd_traits<T>::set1(anchor_b_prev);
-            auto anchor_v_next = details::simd_traits<T>::set1(anchor_b_next);
 
             // Matched start address; stays nullptr until a candidate passes full verification
             // and satisfies either the filter callback or the requested 1-based `index`.
@@ -2460,7 +2435,7 @@ namespace details
 
             // Last valid match start address (inclusive). Any candidate strictly past `last`
             // would extend past `end` and cannot hold the full pattern.
-            std::uint8_t* last = end - keyword.size();
+            std::uint8_t* last = end - pat_len;
 
             // Running 1-based count of full pattern matches seen so far across both the
             // main loop and match_tail().
@@ -2482,9 +2457,6 @@ namespace details
 
             // Upper bound (inclusive) for `cursor_tail` so every main-loop iteration satisfies
             // `cursor_tail + stride <= end`.
-            // Guard the pointer subtraction: when range < stride, `end - stride` would
-            // form a pointer before `start` (pointer-arithmetic UB), so only evaluate
-            // it on the long-range path. Declared before the goto to avoid C2362.
             // Declared before goto (avoids C2362); assigned after the range check
             // so `end - stride` is never evaluated when range < stride (pointer UB).
             std::uint8_t* cursor_last = nullptr;
@@ -2546,6 +2518,58 @@ tail:
             }
 
             return pos ? search_result(pos, offset, address, size, type) : true;
+        }
+
+        template <typename R, typename F>
+        static inline bool search_pattern(std::uint8_t* start,                       // Start address of the scan range
+                                          std::uint8_t* end,                         // End address of the scan range (exclusive)
+                                          const std::vector<std::uint16_t>& keyword, // Pre-parsed pattern words, each is (mask << 8 | pattern)
+                                          std::size_t index,                         // One-based index: which match to use when the pattern occurs multiple times
+                                          std::size_t offset,                        // Byte offset from the match start; result is computed at (match + offset)
+                                          std::size_t size,                          // match_constant only: bytes to read at (match + offset), one of 1/2/4/8
+                                          match_type type,                           // How to interpret the match: constant value / rel32 call-jmp target / raw address
+                                          R& address,                                // Output: the resulting value or address (pointer or integer type)
+                                          F&& filter                                 // Per-match callback bool(const uint8_t* pos, size_t nth); return true to stop searchin
+        )
+        {
+            if (start >= end || keyword.empty() ||
+                keyword.size() > static_cast<std::size_t>(end - start)) {
+                return true;
+            }
+
+            // Require at least two exact-byte anchors for the dual-anchor
+            // pre-filter. A pattern with 0 or 1 exact anchors would either have
+            // no anchor at all or force both anchor offsets to be identical
+            // (degenerate single-anchor scan, no dual-anchor filtering).
+            // Return true here, following this library's inverted convention:
+            // true = rejected / not found, false = success.
+            if (std::ranges::count_if(keyword, details::is_anchor) < 2)
+                return true;
+
+            auto matcher_context = details::matcher<T>::prepare(keyword);
+
+            std::size_t anchor_prev_off = 0;
+            std::size_t anchor_next_off = 0;
+
+            if (details::select_anchors(start, end, keyword, anchor_prev_off, anchor_next_off))
+                return true;
+
+            // Exact byte values of the two chosen anchors (mask == 0xFF).
+            // Extracted from the low byte of each pattern word.
+            std::uint8_t anchor_b_prev = LOBYTE(keyword[anchor_prev_off]);
+            std::uint8_t anchor_b_next = LOBYTE(keyword[anchor_next_off]);
+
+            // Each anchor byte broadcast across all lanes of a SIMD register (or SWAR word)
+            // for parallel equality checks in cmpeq_mask() / cmpeq_mask64().
+            auto anchor_v_prev = details::simd_traits<T>::set1(anchor_b_prev);
+            auto anchor_v_next = details::simd_traits<T>::set1(anchor_b_next);
+
+            return search_pattern_impl(start, end, keyword.size(),
+                                       anchor_prev_off, anchor_next_off,
+                                       anchor_v_prev, anchor_v_next,
+                                       matcher_context,
+                                       index, offset, size, type, address,
+                                       std::forward<F>(filter));
         }
     };
 

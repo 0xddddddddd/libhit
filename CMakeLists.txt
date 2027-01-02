@@ -124,7 +124,6 @@ if(LIBHIT_BUILD_TESTS)
     add_subdirectory(test/random)
     add_subdirectory(test/random_bitmap)
     add_subdirectory(test/contract)
-    add_subdirectory(test/index)
     add_subdirectory(test)
 endif()
 

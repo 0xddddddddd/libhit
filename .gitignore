@@ -19,6 +19,7 @@ mono_crash.*
 # Build results
 data/*
 video/*
+*.hit
 /build*/
 **/build*/
 projects/

@@ -59,6 +59,14 @@ namespace details
             return static_cast<bool>(ofs);
         }
 
+        bool write_summary(const std::uint64_t* summary, std::size_t summary_bytes)
+        {
+            if (summary_bytes == 0)
+                return true;
+            ofs.write(reinterpret_cast<const char*>(summary), static_cast<std::streamsize>(summary_bytes));
+            return static_cast<bool>(ofs);
+        }
+
         bool flush_buf()
         {
             if (used == 0)

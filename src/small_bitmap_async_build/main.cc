@@ -9,10 +9,10 @@
 
 int main()
 {
-    std::filesystem::path input_path = L"D:\\code\\libhit\\data\\target.bin";
-    std::filesystem::path output_path = L"D:\\code\\libhit\\data\\target.hit";
+    std::filesystem::path input_path = L"D:\\code\\libhit\\data\\chrome.dll";
+    std::filesystem::path output_path = L"D:\\code\\libhit\\data\\chrome.hit";
 
-    constexpr std::size_t page_size = 4096;
+    constexpr std::size_t page_size = 1024;
     constexpr std::size_t run_threads = 8;
     constexpr std::size_t queue_depth = 4;
     constexpr auto        target_layout = bitmap_layout::by_tile;

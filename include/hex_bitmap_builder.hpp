@@ -107,9 +107,10 @@ struct bitmap_buffer
 // Replaces persistent `thread_local` storage so memory is freed when the owner exits.
 struct build_scratch
 {
-    std::vector<std::uint8_t>  planes; // Planar 8 x 65536 scratch buffer (512 KiB).
-    std::vector<std::uint64_t> tile;   // Tile staging buffer (cur_tile_words * 65536, <= 32 MiB; by_tile only).
-    std::vector<std::uint32_t> counts; // Optional cardinality table (65536 counters, 256 KiB).
+    std::vector<std::uint8_t>  planes;       // Planar 8 x 65536 scratch buffer (512 KiB).
+    std::vector<std::uint64_t> tile;         // Tile staging buffer (cur_tile_words * 65536, <= 32 MiB; by_tile only).
+    std::vector<std::uint32_t> counts;       // Optional cardinality table (65536 counters, 256 KiB).
+    std::uint8_t*              tile_summary = nullptr; // Optional per-tile 64B-block summary output (65536 bytes, 1 byte/bucket).
 };
 
 namespace details
@@ -129,8 +130,10 @@ namespace details
         details::file_header hdr;
         details::build_input ctx;
         std::uint64_t        payload_bytes;
+        std::uint64_t        summary_bytes;
         std::uint64_t        file_bytes;
         std::size_t          total_words;
+        std::size_t          summary_words;
     };
 
     static inline bool build_context_meta(std::size_t size,
@@ -222,7 +225,12 @@ namespace details
         if (!compute_total_payload(ctx, total_payload, layout))
             return 0;
 
-        return HEXBITMAP_HEADER_AND_COUNTS + total_payload;
+        std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages);
+        std::uint64_t summary_bytes = details::layout_summary_bytes(total_words, layout);
+        if (total_payload + summary_bytes > details::offset_mask)
+            return 0;
+
+        return HEXBITMAP_HEADER_AND_COUNTS + total_payload + summary_bytes;
     }
 
     // Fast zero-dependency 64-bit hash for per-word block metadata.
@@ -301,7 +309,11 @@ namespace details
 
         bp.hdr = make_header(bp.ctx, bp.payload_bytes, static_cast<std::uint32_t>(layout));
         bp.total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(bp.ctx.num_pages));
-        bp.file_bytes = HEXBITMAP_HEADER_AND_COUNTS + bp.payload_bytes;
+        bp.summary_words = details::layout_summary_words(bp.total_words, bp.hdr.flags);
+        bp.summary_bytes = details::layout_summary_bytes(bp.total_words, bp.hdr.flags);
+        if (bp.payload_bytes + bp.summary_bytes > details::offset_mask)
+            return false;
+        bp.file_bytes = HEXBITMAP_HEADER_AND_COUNTS + bp.payload_bytes + bp.summary_bytes;
 
         return true;
     }
@@ -818,6 +830,13 @@ namespace details
             return true;
         }
 
+        bool write_summary(const std::uint64_t* summary, std::size_t summary_bytes) noexcept
+        {
+            if (summary_bytes > 0)
+                std::memcpy(cursor, summary, summary_bytes);
+            return true;
+        }
+
         // Direct stripe interface (layout_word_major with per-word block header)
         std::uint64_t* acquire_word_payload(const details::word_block_header& bh) noexcept
         {
@@ -876,12 +895,13 @@ namespace details
     // Cache-blocked tile transpose: `src[tile_words][65536]` -> `dst[65536][tile_words]`.
     // Consumes all 8 uint64_t lanes (64B = 1 full cache line) of each 512 KiB-strided
     // source row before advancing, simultaneously accumulating exact per-bucket page
-    // cardinalities in registers with zero extra memory loads.
+    // cardinalities and optional 64B-block summary bytes in registers with zero extra loads.
     template <typename T, typename S>
     static inline bool transpose_tile_to_sink(const std::uint64_t* src,
                                               std::size_t cur_tile_words,
                                               std::uint32_t* counts,
-                                              S& sink)
+                                              S& sink,
+                                              std::uint8_t* tile_summary = nullptr)
     {
         constexpr std::size_t kStrip = 8; // 8 x uint64_t = 64B (1 full cache line)
         alignas(64) std::uint64_t blk[kStrip * tile_words];
@@ -890,26 +910,69 @@ namespace details
         for (std::size_t k = 0; k < buckets; k += kStrip) {
             std::uint32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
             std::uint32_t c4 = 0, c5 = 0, c6 = 0, c7 = 0;
+            std::uint64_t a0 = 0, a1 = 0, a2 = 0, a3 = 0;
+            std::uint64_t a4 = 0, a5 = 0, a6 = 0, a7 = 0;
+            std::uint8_t  m0 = 0, m1 = 0, m2 = 0, m3 = 0;
+            std::uint8_t  m4 = 0, m5 = 0, m6 = 0, m7 = 0;
+
             for (std::size_t tw = 0; tw < cur_tile_words; ++tw) {
                 const std::uint64_t* row = src + tw * buckets + k;
-                std::uint64_t v0 = row[0]; blk[0 * cur_tile_words + tw] = v0; c0 += static_cast<std::uint32_t>(std::popcount(v0));
-                std::uint64_t v1 = row[1]; blk[1 * cur_tile_words + tw] = v1; c1 += static_cast<std::uint32_t>(std::popcount(v1));
-                std::uint64_t v2 = row[2]; blk[2 * cur_tile_words + tw] = v2; c2 += static_cast<std::uint32_t>(std::popcount(v2));
-                std::uint64_t v3 = row[3]; blk[3 * cur_tile_words + tw] = v3; c3 += static_cast<std::uint32_t>(std::popcount(v3));
-                std::uint64_t v4 = row[4]; blk[4 * cur_tile_words + tw] = v4; c4 += static_cast<std::uint32_t>(std::popcount(v4));
-                std::uint64_t v5 = row[5]; blk[5 * cur_tile_words + tw] = v5; c5 += static_cast<std::uint32_t>(std::popcount(v5));
-                std::uint64_t v6 = row[6]; blk[6 * cur_tile_words + tw] = v6; c6 += static_cast<std::uint32_t>(std::popcount(v6));
-                std::uint64_t v7 = row[7]; blk[7 * cur_tile_words + tw] = v7; c7 += static_cast<std::uint32_t>(std::popcount(v7));
+                std::uint64_t v0 = row[0]; blk[0 * cur_tile_words + tw] = v0; c0 += static_cast<std::uint32_t>(std::popcount(v0)); a0 |= v0;
+                std::uint64_t v1 = row[1]; blk[1 * cur_tile_words + tw] = v1; c1 += static_cast<std::uint32_t>(std::popcount(v1)); a1 |= v1;
+                std::uint64_t v2 = row[2]; blk[2 * cur_tile_words + tw] = v2; c2 += static_cast<std::uint32_t>(std::popcount(v2)); a2 |= v2;
+                std::uint64_t v3 = row[3]; blk[3 * cur_tile_words + tw] = v3; c3 += static_cast<std::uint32_t>(std::popcount(v3)); a3 |= v3;
+                std::uint64_t v4 = row[4]; blk[4 * cur_tile_words + tw] = v4; c4 += static_cast<std::uint32_t>(std::popcount(v4)); a4 |= v4;
+                std::uint64_t v5 = row[5]; blk[5 * cur_tile_words + tw] = v5; c5 += static_cast<std::uint32_t>(std::popcount(v5)); a5 |= v5;
+                std::uint64_t v6 = row[6]; blk[6 * cur_tile_words + tw] = v6; c6 += static_cast<std::uint32_t>(std::popcount(v6)); a6 |= v6;
+                std::uint64_t v7 = row[7]; blk[7 * cur_tile_words + tw] = v7; c7 += static_cast<std::uint32_t>(std::popcount(v7)); a7 |= v7;
+
+                if (((tw & (summary_block_words - 1)) == (summary_block_words - 1)) || (tw + 1 == cur_tile_words)) {
+                    std::uint8_t bit = static_cast<std::uint8_t>(1u << (tw / summary_block_words));
+                    if (a0) { m0 |= bit; a0 = 0; }
+                    if (a1) { m1 |= bit; a1 = 0; }
+                    if (a2) { m2 |= bit; a2 = 0; }
+                    if (a3) { m3 |= bit; a3 = 0; }
+                    if (a4) { m4 |= bit; a4 = 0; }
+                    if (a5) { m5 |= bit; a5 = 0; }
+                    if (a6) { m6 |= bit; a6 = 0; }
+                    if (a7) { m7 |= bit; a7 = 0; }
+                }
             }
             counts[k + 0] += c0; counts[k + 1] += c1;
             counts[k + 2] += c2; counts[k + 3] += c3;
             counts[k + 4] += c4; counts[k + 5] += c5;
             counts[k + 6] += c6; counts[k + 7] += c7;
 
+            if (tile_summary) {
+                tile_summary[k + 0] = m0; tile_summary[k + 1] = m1;
+                tile_summary[k + 2] = m2; tile_summary[k + 3] = m3;
+                tile_summary[k + 4] = m4; tile_summary[k + 5] = m5;
+                tile_summary[k + 6] = m6; tile_summary[k + 7] = m7;
+            }
+
             if (!sink.template write_strip<T>(blk, strip_u64))
                 return false;
         }
         return sink.template flush_tile<T>();
+    }
+
+    // Packs per-tile 64B-block summary bytes (`tile_summaries[t * 65536 + key]`) into
+    // the endian-neutral bucket-major summary table `dst[key * summary_words + sw]`.
+    static inline void pack_tile_summaries(const std::uint8_t* tile_summaries,
+                                           std::size_t num_tiles,
+                                           std::size_t summary_words,
+                                           std::uint64_t* dst) noexcept
+    {
+        std::memset(dst, 0, buckets * summary_words * sizeof(std::uint64_t));
+        for (std::size_t t = 0; t < num_tiles; ++t) {
+            std::size_t sw = t >> 3;
+            std::size_t shift = (t & 7) << 3;
+            const std::uint8_t* src = tile_summaries + t * buckets;
+            for (std::size_t key = 0; key < buckets; ++key) {
+                if (src[key])
+                    dst[key * summary_words + sw] |= static_cast<std::uint64_t>(src[key]) << shift;
+            }
+        }
     }
 
     struct mem_word_source
@@ -1056,6 +1119,10 @@ namespace details
 
             std::size_t total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages));
             std::size_t max_tile_words = std::min(tile_words, total_words);
+            std::size_t summary_words = details::layout_summary_words(total_words, hdr.flags);
+            std::vector<std::uint64_t> summary(buckets * summary_words, 0ULL);
+            std::vector<std::uint8_t> tile_summary(summary_words ? buckets : 0);
+
             build_scratch scratch{};
             scratch.planes.resize(8 * buckets);
             scratch.counts.resize(buckets);
@@ -1064,16 +1131,29 @@ namespace details
             std::uint32_t* counts = scratch.counts.data();
             std::uint64_t* tile_src = scratch.tile.data();
 
-            for (std::size_t tile_beg = 0; tile_beg < total_words; tile_beg += tile_words) {
+            for (std::size_t tile_beg = 0, tile_idx = 0; tile_beg < total_words; tile_beg += tile_words, ++tile_idx) {
                 std::size_t cur_tile_words = std::min(tile_words, total_words - tile_beg);
                 for (std::size_t tw = 0; tw < cur_tile_words; ++tw) {
                     scan_64_pages<T>(ctx, (tile_beg + tw) << 6, planes);
                     pack_8_bytes_loop<T, store_cached>(planes, tile_src + tw * buckets);
                 }
 
-                if (!transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink))
+                if (!transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink,
+                                               summary_words ? tile_summary.data() : nullptr))
                     return false;
+
+                if (summary_words) {
+                    std::size_t sw = tile_idx >> 3;
+                    std::size_t shift = (tile_idx & 7) << 3;
+                    for (std::size_t key = 0; key < buckets; ++key) {
+                        if (tile_summary[key])
+                            summary[key * summary_words + sw] |= static_cast<std::uint64_t>(tile_summary[key]) << shift;
+                    }
+                }
             }
+
+            if (summary_words && !sink.write_summary(summary.data(), summary.size() * sizeof(std::uint64_t)))
+                return false;
 
             return sink.write_counts(counts);
         }
@@ -1145,7 +1225,12 @@ namespace details
         if (!compute_total_payload(ctx, total_payload, layout))
             return 0;
 
-        std::uint64_t total_u64 = HEXBITMAP_HEADER_AND_COUNTS + total_payload;
+        std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages);
+        std::uint64_t summary_bytes = details::layout_summary_bytes(total_words, layout);
+        if (total_payload + summary_bytes > details::offset_mask)
+            return 0;
+
+        std::uint64_t total_u64 = HEXBITMAP_HEADER_AND_COUNTS + total_payload + summary_bytes;
 
         if (total_u64 > dst_size)
             return 0;
@@ -1343,7 +1428,7 @@ namespace details
         }
 
         block_sink sink{ reinterpret_cast<std::uint64_t*>(dst) };
-        return transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink);
+        return transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink, scratch.tile_summary);
     }
 
     // Validates block bounds, layout invariants, and output capacity, then dispatches

@@ -62,10 +62,10 @@ namespace
 
 int main()
 {
-    std::filesystem::path data_path = L"D:\\code\\libhit\\data\\target.bin";
-    std::filesystem::path hit_path = L"D:\\code\\libhit\\data\\target.hit";
+    std::filesystem::path data_path = L"D:\\code\\libhit\\data\\chrome.dll";
+    std::filesystem::path hit_path = L"D:\\code\\libhit\\data\\chrome.hit";
     std::string_view pattern =
-        "24 C7 ?? 6F B4 BF ?? 9E 59 54 86";
+        "48 8B ?? ?? 38 01 00 00 ?? ?? E1 E8 ?? ?? ?? ?? 31 FF E9 ?? ?? ?? ?? 49 8B 4D 00 FF 49 4C";
 
     std::vector<std::uint16_t> compiled_pattern;
     if (parser_pattern(pattern, compiled_pattern)) {

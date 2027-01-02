@@ -1,4 +1,4 @@
-#include <cstddef>
+﻿#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -153,6 +153,7 @@ int main()
 
         ok = ok && va_ok && bytes_equal && va_pattern_ok;
         (void)img_base;
+        getchar();
         FreeLibrary(mod);
     }
 #else
@@ -169,5 +170,6 @@ int main()
 
     mmap_close(hit_map);
     mmap_close(data_map);
+    
     return ok ? 0 : 1;
 }

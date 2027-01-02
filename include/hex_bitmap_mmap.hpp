@@ -141,7 +141,7 @@ inline bool mmap_open(bitmap_mmap& m, const std::filesystem::path& path) noexcep
         mmap_close(m);
         return false;
     }
-    m.ptr = static_cast<const std::uint8_t*>(view);
+    m.ptr = static_cast<std::uint8_t*>(view);
     return true;
 #endif
 }

@@ -1,4 +1,4 @@
-#include <cstddef>
+﻿#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -49,9 +49,7 @@ namespace
                             std::uint8_t* data_end,
                             const std::vector<std::uint16_t>& pattern)
     {
-        return bitmap_is_word_major(view)
-            ? search_bitmap<word_layout>(view, data_begin, data_end, pattern)
-            : search_bitmap<tile_layout>(view, data_begin, data_end, pattern);
+        return search_bitmap(view, data_begin, data_end, pattern);
     }
 }
 
@@ -114,7 +112,7 @@ int main()
     bool foa_bounds_ok = (foa + pat_len <= data_map.size);
     bool foa_pattern_ok = foa_bounds_ok && pattern_matches_at(data_begin + foa, compiled_pattern);
 
-    std::printf("Layout   : %s\n", bitmap_is_word_major(view) ? "by_word" : "by_tile");
+    std::printf("Layout   : by_tile\n");
     std::printf("Data     : %s (%zu B)\n", data_path.string().c_str(), data_map.size);
     std::printf("Index    : %s (%zu B)\n", hit_path.string().c_str(), hit_map.size);
     std::printf("Pattern  : %.*s\n", static_cast<int>(pattern.size()), pattern.data());
@@ -142,6 +140,16 @@ int main()
         bool va_ok = bitmap_locate_rip_va(view, data_begin, data_map.size, hit, img_base_addr, va);
         const std::uint8_t* va_ptr = details::address_cast<const std::uint8_t*>(va);
 
+        // File-less calls using the embedded block_header[] table (no data_begin required).
+        std::uint32_t nofile_foa_rva = 0;
+        bool nofile_foa_rva_ok = bitmap_foa_to_rva(view, foa, nofile_foa_rva);
+        std::uint32_t nofile_rip_rva = 0;
+        bool nofile_rip_rva_ok = bitmap_locate_rip_rva(view, foa, nofile_rip_rva);
+        std::uint64_t nofile_rip_va = 0;
+        bool nofile_rip_va_ok = bitmap_locate_rip_va(view, foa, img_base_addr, nofile_rip_va);
+        bool nofile_match = nofile_foa_rva_ok && nofile_rip_rva_ok && nofile_rip_va_ok &&
+                            nofile_foa_rva == rva && nofile_rip_rva == rva && nofile_rip_va == va;
+
         bool bytes_equal = va_ok && foa_bounds_ok && (std::memcmp(data_begin + foa, va_ptr, pat_len) == 0);
         bool va_pattern_ok = va_ok && pattern_matches_at(va_ptr, compiled_pattern);
 
@@ -150,24 +158,47 @@ int main()
         if (va_ok)
             std::printf("VA  Bytes: %s\n", format_hex(va_ptr, pat_len).c_str());
         std::printf("FOA == VA: %s\n", bytes_equal ? "MATCH" : "MISMATCH");
+        std::printf("NoFile   : %s (foa_rva=0x%X, rip_rva=0x%X, rip_va=0x%llX)\n",
+                    nofile_match ? "MATCH" : "MISMATCH",
+                    nofile_foa_rva,
+                    nofile_rip_rva,
+                    static_cast<unsigned long long>(nofile_rip_va));
 
-        ok = ok && va_ok && bytes_equal && va_pattern_ok;
+        ok = ok && va_ok && bytes_equal && va_pattern_ok && nofile_match;
         (void)img_base;
+        getchar();
         FreeLibrary(mod);
     }
 #else
     std::uint64_t sample_base = 0x180000000ULL;
     std::uint64_t va = 0;
     bool va_ok = bitmap_locate_rip_va(view, data_begin, data_map.size, hit, sample_base, va);
+
+    // File-less calls using the embedded block_header[] table (no data_begin required).
+    std::uint32_t nofile_foa_rva = 0;
+    bool nofile_foa_rva_ok = bitmap_foa_to_rva(view, foa, nofile_foa_rva);
+    std::uint32_t nofile_rip_rva = 0;
+    bool nofile_rip_rva_ok = bitmap_locate_rip_rva(view, foa, nofile_rip_rva);
+    std::uint64_t nofile_rip_va = 0;
+    bool nofile_rip_va_ok = bitmap_locate_rip_va(view, foa, sample_base, nofile_rip_va);
+    bool nofile_match = nofile_foa_rva_ok && nofile_rip_rva_ok && nofile_rip_va_ok &&
+                        nofile_foa_rva == rva && nofile_rip_rva == rva && nofile_rip_va == va;
+
     std::printf("VA (base 0x%llX): 0x%llX\n",
                 static_cast<unsigned long long>(sample_base),
                 static_cast<unsigned long long>(va));
-    ok = ok && va_ok;
+    std::printf("NoFile   : %s (foa_rva=0x%X, rip_rva=0x%X, rip_va=0x%llX)\n",
+                nofile_match ? "MATCH" : "MISMATCH",
+                nofile_foa_rva,
+                nofile_rip_rva,
+                static_cast<unsigned long long>(nofile_rip_va));
+    ok = ok && va_ok && nofile_match;
 #endif
 
     std::printf("Status   : %s\n", ok ? "PASS" : "FAIL");
 
     mmap_close(hit_map);
     mmap_close(data_map);
+    
     return ok ? 0 : 1;
 }

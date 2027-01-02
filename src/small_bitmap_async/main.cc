@@ -25,7 +25,6 @@ struct options
     std::size_t           threads = 0;
     std::size_t           inflight = 0;
     std::size_t           align = 4096;
-    bitmap_layout         layout = bitmap_layout::by_word;
     simd_mode             simd = simd_mode::auto_select;
 };
 
@@ -59,7 +58,6 @@ void print_usage(const char* argv0)
         << "  --page-size <bytes>   page size (1 KiB..64 KiB power of two, default 4096)\n"
         << "  --threads <n>         worker thread count (default: hardware_concurrency)\n"
         << "  --inflight <n>        worker coroutine / block buffer count (default: threads)\n"
-        << "  --layout <word|tile>  bitmap layout (default: word)\n"
         << "  --simd <mode>         auto|scalar|sse2|sse41|avx2|avx512|neon (default: auto)\n"
         << "  --align <bytes>       direct-I/O alignment (default: 4096)\n"
         << "  -h, --help            show this help\n";
@@ -80,19 +78,6 @@ bool parse_size(std::string_view text, std::size_t& out)
 
     out = static_cast<std::size_t>(value);
     return true;
-}
-
-bool parse_layout(std::string_view text, bitmap_layout& out)
-{
-    if (text == "word" || text == "by_word") {
-        out = bitmap_layout::by_word;
-        return true;
-    }
-    if (text == "tile" || text == "by_tile") {
-        out = bitmap_layout::by_tile;
-        return true;
-    }
-    return false;
 }
 
 bool parse_simd(std::string_view text, simd_mode& out)
@@ -150,12 +135,6 @@ bool parse_options(int argc, char** argv, options& opt)
                 std::cerr << "invalid --align\n";
                 return false;
             }
-        } else if (arg == "--layout") {
-            const auto v = next_value(arg);
-            if (!v || !parse_layout(*v, opt.layout)) {
-                std::cerr << "invalid --layout (expected word or tile)\n";
-                return false;
-            }
         } else if (arg == "--simd") {
             const auto v = next_value(arg);
             if (!v || !parse_simd(*v, opt.simd)) {
@@ -202,7 +181,7 @@ void print_report(const bitmap_async::report& rep,
 
     std::cout << std::fixed << std::setprecision(2)
               << "mode   : " << bitmap_async::to_string(rep.mode) << "\n"
-              << "layout : " << (cfg.layout == bitmap_layout::by_tile ? "by_tile" : "by_word") << "\n"
+              << "layout : by_tile\n"
               << "page   : " << cfg.page_size << " B\n"
               << "output : " << rep.file_bytes << " B ("
               << rep.total_words << " words, "
@@ -235,7 +214,6 @@ int main(int argc, char** argv)
     cfg.size = input.size();
     cfg.output = opt.output;
     cfg.page_size = opt.page_size;
-    cfg.layout = opt.layout;
     cfg.simd = opt.simd;
     cfg.threads = opt.threads;
     cfg.inflight_tasks = opt.inflight;

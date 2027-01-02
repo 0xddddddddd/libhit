@@ -12,10 +12,9 @@ int main()
     std::filesystem::path input_path = L"D:\\code\\libhit\\data\\chrome.dll";
     std::filesystem::path output_path = L"D:\\code\\libhit\\data\\chrome.hit";
 
-    constexpr std::size_t page_size = 1024;
+    constexpr std::size_t page_size = 4096;
     constexpr std::size_t run_threads = 8;
     constexpr std::size_t queue_depth = 4;
-    constexpr auto        target_layout = bitmap_layout::by_tile;
 
     std::uint64_t output_bytes = 0;
 
@@ -24,7 +23,6 @@ int main()
                                                     output_path,
                                                     page_size,
                                                     simd_mode::auto_select,
-                                                    target_layout,
                                                     run_threads,
                                                     queue_depth,
                                                     [&] (std::uint64_t completed_bytes, std::uint64_t total_bytes)

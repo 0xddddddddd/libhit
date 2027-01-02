@@ -54,9 +54,7 @@ namespace
                                   const std::uint8_t* data_end,
                                   const std::vector<std::uint16_t>& pattern)
     {
-        return bitmap_is_word_major(view)
-            ? search_bitmap<word_layout>(view, data_begin, data_end, pattern)
-            : search_bitmap<tile_layout>(view, data_begin, data_end, pattern);
+        return search_bitmap(view, data_begin, data_end, pattern);
     }
 }
 
@@ -153,7 +151,7 @@ int main()
     print_rule('+', '-', '-', '+');
     std::printf("| %-67s |\n", "               libhit Bitmap File Find Summary");
     print_rule('+', '-', '+', '+');
-    print_row("Layout", bitmap_is_word_major(view) ? "by_word" : "by_tile");
+    print_row("Layout", "by_tile");
     print_row("Page Size", std::format("{} B", bitmap_page_size(view)));
     print_row("Data Size", std::format("{} B ({:.2f} MiB)", data_map.size, data_mib));
     print_row("Index Size", std::format("{} B ({:.2f} MiB)", hit_map.size, index_mib));

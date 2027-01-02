@@ -40,5 +40,8 @@
     <ClInclude Include="..\..\include\hex_bitmap_buffer.hpp">
       <Filter>include</Filter>
     </ClInclude>
+    <ClInclude Include="..\..\include\hex_pe.hpp">
+      <Filter>include</Filter>
+    </ClInclude>
   </ItemGroup>
 </Project>

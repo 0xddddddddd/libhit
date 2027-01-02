@@ -54,27 +54,27 @@ namespace
     template <typename Tag>
     std::vector<std::uint8_t> build_synthetic_pe()
     {
-        using namespace details::pe;
+        using namespace details;
 
         std::vector<std::uint8_t> buf(kFileSize, 0x90);
 
         dos_header dos{};
         dos.e_magic = dos_magic;
         dos.e_lfanew = 0x80;
-        std::memcpy(buf.data(), &dos, sizeof(dos));
+        std::memcpy(buf.data(), &dos, sizeof(dos_header));
 
         nt_headers_prefix nt{};
         nt.signature = pe_signature;
         nt.file_hdr.number_of_sections = 3;
         nt.file_hdr.size_of_optional_header = 0xF0;
-        std::memcpy(buf.data() + 0x80, &nt, sizeof(nt));
+        std::memcpy(buf.data() + 0x80, &nt, sizeof(nt_headers_prefix));
 
-        std::size_t opt_off = 0x80 + sizeof(nt);
+        std::size_t opt_off = 0x80 + sizeof(nt_headers_prefix);
         optional_header_prefix<Tag> opt{};
         opt.magic = pe_traits<Tag>::magic;
         opt.size_of_headers = kHeadersSize;
         opt.size_of_image = 0x9000;
-        std::memcpy(buf.data() + opt_off, &opt, sizeof(opt));
+        std::memcpy(buf.data() + opt_off, &opt, sizeof(optional_header_prefix<Tag>));
 
         std::size_t sec_off = opt_off + 0xF0;
 
@@ -84,7 +84,7 @@ namespace
         text.virtual_address = kTextRva;
         text.size_of_raw_data = kTextSize;
         text.pointer_to_raw_data = kTextFoa;
-        std::memcpy(buf.data() + sec_off, &text, sizeof(text));
+        std::memcpy(buf.data() + sec_off, &text, sizeof(section_header));
 
         section_header rdata{};
         std::memcpy(rdata.name, ".rdata", 6);
@@ -92,7 +92,7 @@ namespace
         rdata.virtual_address = kRdataRva;
         rdata.size_of_raw_data = kRdataSize;
         rdata.pointer_to_raw_data = kRdataFoa;
-        std::memcpy(buf.data() + sec_off + sizeof(section_header), &rdata, sizeof(rdata));
+        std::memcpy(buf.data() + sec_off + sizeof(section_header), &rdata, sizeof(section_header));
 
         section_header bss{};
         std::memcpy(bss.name, ".bss", 4);
@@ -100,7 +100,7 @@ namespace
         bss.virtual_address = kBssRva;
         bss.size_of_raw_data = 0;
         bss.pointer_to_raw_data = 0;
-        std::memcpy(buf.data() + sec_off + 2 * sizeof(section_header), &bss, sizeof(bss));
+        std::memcpy(buf.data() + sec_off + 2 * sizeof(section_header), &bss, sizeof(section_header));
 
         std::memcpy(buf.data() + kTextHitFoa, kTextNeedle.data(), kTextNeedle.size());
         std::memcpy(buf.data() + kRdataHitFoa, kRdataNeedle.data(), kRdataNeedle.size());
@@ -109,17 +109,15 @@ namespace
         return buf;
     }
 
-    template <typename Tag, typename Layout>
+    template <typename Tag>
     bool run_case(const char* pe_name,
-                  const char* layout_name,
-                  bitmap_layout layout,
                   std::uint64_t runtime_base)
     {
         std::vector<std::uint8_t> buf = build_synthetic_pe<Tag>();
 
-        bitmap_gram bmp = bitmap_compiler::build(buf, kPageSize, simd_mode::auto_select, layout);
+        bitmap_gram bmp = bitmap_compiler::build(buf, kPageSize, simd_mode::auto_select);
         if (bitmap_empty(bmp)) {
-            std::cerr << "[" << pe_name << "/" << layout_name << "] failed to build bitmap\n";
+            std::cerr << "[" << pe_name << "] failed to build bitmap\n";
             return false;
         }
 
@@ -130,7 +128,7 @@ namespace
         bool ok = true;
 
         // 1. .text hit (crosses 4 KiB page boundary) -> pointer & container overloads
-        std::uint8_t* text_hit = search_bitmap<Layout>(view, data_begin, data_end, kTextPattern);
+        std::uint8_t* text_hit = search_bitmap(view, data_begin, data_end, kTextPattern);
         std::uint32_t text_rva_ptr = 0;
         std::uint32_t text_rva_vec = 0;
         std::uint64_t text_va_ptr = 0;
@@ -148,15 +146,15 @@ namespace
                        text_va_vec == runtime_base + expected_text_rva;
         ok = ok && text_ok;
 
-        std::printf("%-5s | %-7s | %-7s | FOA 0x%04zX | RVA 0x%04X | VA 0x%016llX | %s\n",
-                    pe_name, layout_name, ".text",
+        std::printf("%-5s | by_tile | %-7s | FOA 0x%04zX | RVA 0x%04X | VA 0x%016llX | %s\n",
+                    pe_name, ".text",
                     kTextHitFoa,
                     text_rva_ptr,
                     static_cast<unsigned long long>(text_va_ptr),
                     text_ok ? "PASS" : "FAIL");
 
         // 2. .rdata hit
-        std::uint8_t* rdata_hit = search_bitmap<Layout>(view, buf, kRdataPattern);
+        std::uint8_t* rdata_hit = search_bitmap(view, buf, kRdataPattern);
         std::uint32_t rdata_rva = 0;
         std::uint64_t rdata_va = 0;
         std::uint32_t expected_rdata_rva = kRdataRva + static_cast<std::uint32_t>(kRdataHitFoa - kRdataFoa);
@@ -168,15 +166,15 @@ namespace
                         rdata_va == runtime_base + expected_rdata_rva;
         ok = ok && rdata_ok;
 
-        std::printf("%-5s | %-7s | %-7s | FOA 0x%04zX | RVA 0x%04X | VA 0x%016llX | %s\n",
-                    pe_name, layout_name, ".rdata",
+        std::printf("%-5s | by_tile | %-7s | FOA 0x%04zX | RVA 0x%04X | VA 0x%016llX | %s\n",
+                    pe_name, ".rdata",
                     kRdataHitFoa,
                     rdata_rva,
                     static_cast<unsigned long long>(rdata_va),
                     rdata_ok ? "PASS" : "FAIL");
 
         // 3. Unmapped overlay hit (must fail cleanly)
-        std::uint8_t* overlay_hit = search_bitmap<Layout>(view, buf, kOverlayPattern);
+        std::uint8_t* overlay_hit = search_bitmap(view, buf, kOverlayPattern);
         std::uint32_t overlay_rva = 0;
         std::uint64_t overlay_va = 0;
 
@@ -185,8 +183,8 @@ namespace
                           !bitmap_locate_rip_va(view, buf, overlay_hit, runtime_base, overlay_va);
         ok = ok && overlay_ok;
 
-        std::printf("%-5s | %-7s | %-7s | FOA 0x%04zX | RVA   N/A  | VA        N/A        | %s\n",
-                    pe_name, layout_name, "overlay",
+        std::printf("%-5s | by_tile | %-7s | FOA 0x%04zX | RVA   N/A  | VA        N/A        | %s\n",
+                    pe_name, "overlay",
                     kOverlayHitFoa,
                     overlay_ok ? "PASS" : "FAIL");
 
@@ -198,14 +196,8 @@ namespace
 int main()
 {
     bool ok = true;
-    ok = run_case<details::pe::pe32_tag, tile_layout>(
-             "PE32", "by_tile", bitmap_layout::by_tile, 0x10000000ULL) && ok;
-    ok = run_case<details::pe::pe32_tag, word_layout>(
-             "PE32", "by_word", bitmap_layout::by_word, 0x10000000ULL) && ok;
-    ok = run_case<details::pe::pe32_plus_tag, tile_layout>(
-             "PE32+", "by_tile", bitmap_layout::by_tile, 0x7FF812340000ULL) && ok;
-    ok = run_case<details::pe::pe32_plus_tag, word_layout>(
-             "PE32+", "by_word", bitmap_layout::by_word, 0x7FF812340000ULL) && ok;
+    ok = run_case<details::pe32_tag>("PE32", 0x10000000ULL) && ok;
+    ok = run_case<details::pe32_plus_tag>("PE32+", 0x7FF812340000ULL) && ok;
 
     std::printf("\nStatus: %s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;

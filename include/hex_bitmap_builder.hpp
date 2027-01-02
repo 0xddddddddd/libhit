@@ -8,7 +8,8 @@
 /*
 * Role: BACKEND (Build / Compiler / Writer)
 * Compiles raw source bytes into the serialized 2-gram bitmap format
-* (file_header + counts + words) consumed by the frontend query engine.
+* (file_header + counts + words + optional summary + optional block_header[])
+* consumed by the frontend query engine.
 *
 * Zero-Copy, Single-Threaded, Template-Dispatched Builder
 *
@@ -20,62 +21,91 @@
 *       * `zero_traits<T>`          : 4x unrolled SIMD zeroing (64B/128B/256B) & scalar specialization
 *       * `endian_traits<E>`        : Extracts 8 2-gram keys/word via `std::endian` (in hex_bitmap.hpp)
 *       * `bitmap_packer<T>`        : Packs 8 byte stripes into uint64_t bitmap words via `details::simd_traits<T>`
-*       * `build_index<T, S>`      : Single chunk x word driver for pluggable sinks
+*       * `build_index<T, S>`       : Single chunk x word driver for pluggable sinks
 *   - Supports true zero-copy `required_bytes()` + `build_into()` and buffer reuse
-*     via `build(idx, ...)`. Streaming disk build & file sync live in `hex_bitmap_file.hpp`.
+*     via `build(idx, ...)`. Streaming disk build lives in `hex_bitmap_file.hpp`.
 *
-* File / memory layout (same total size for both modes; only words[] order differs):
+* File / memory layout (tile-major, default HEXBITMAP_SECTION_ALIGN = 4096):
 *
-* +------------------+----------------------+-----------------------------------+
-* |   file_header    |    counts[65536]     |    words[total_words * 65536]     |
-* |     (128 B)      |  (uint32_t, 256 KiB) |   (uint64_t, 1 bit = 1 page)      |
-* +------------------+----------------------+-----------------------------------+
-* 0x00000            0x00080                0x40080                            EOF
+* +------------------+-----------+--------------------+--------------------+--------------------+
+* |   file_header    | counts[]  |    words payload   | summary (optional) | block_header[]     |
+* |     (128 B)      | (256 KiB) | total_words*512KiB |  (blk64, optional) |  (64 B/entry, opt) |
+* +------------------+-----------+--------------------+--------------------+--------------------+
+* 0x00000            0x01000     0x41000              payload_end          bh_offset         EOF
+*        ^-- pad to 4 KiB        ^-- pad to 4 KiB     ^-- meta_end         ^-- 4 KiB aligned
+*                                                                              on file builds
 *
-*   file_header : magic="hitbitmap", version=1, page_shift=10..16, data_size,
-*                 num_pages, num_chunks, flags, directory_offset=128,
-*                 payload_offset=0x40080, payload_bytes=total_words*65536*8
-*   counts[key] : total matched pages for 2-gram `key` (0x0000..0xFFFF)
-*   1 word      : 64 consecutive pages (64 bits); 65536 keys/word = 512 KiB/word
-*   total_words : ceil(num_pages / 64)
+*   Override -DHEXBITMAP_SECTION_ALIGN=1 for legacy compact offsets (0x00080 / 0x40080).
 *
-* Mode 1: bitmap_layout::by_word (word_layout, flag_word_major)
-*   index: words[w * 65536 + key]   (zero transpose, ~512 KiB scratch)
+*   Section 1 - file_header (128 B, offset 0x00000):
+*     0x00  magic[16]             : "hitbitmap", zero-padded
+*     0x10  version (u32)         : HEXBITMAP_FORMAT_VERSION (default 0x01000000)
+*     0x14  page_shift (u32)      : log2(page_size), valid range 10..16 (1 KiB..64 KiB)
+*     0x18  data_size (u64)       : source byte length (>= 2)
+*     0x20  num_pages (u64)       : ceil(data_size / page_size)
+*     0x28  num_chunks (u32)      : ceil(num_pages / 65536)
+*     0x2C  flags (u32)           : 1=dense, 4=tile_major, 8=cardinality,
+*                                   32=summary_blk64, 64=block_headers
+*     0x30  directory_offset (u64): HEXBITMAP_DIRECTORY_OFFSET (default 0x01000)
+*     0x38  payload_offset (u64)  : HEXBITMAP_HEADER_AND_COUNTS (default 0x41000)
+*     0x40  payload_bytes (u64)   : total_words * 65536 * 8
+*     0x48  block_headers_offset  : file offset of block_header[] (0 if absent)
+*     0x50  block_headers_count   : entry count of block_header[] (0 if absent)
+*     0x58  reserved[5] (40 B)    : zero-filled
 *
-* +------------------------------------+------------------------------------+-----+
-* |          word[0] (512 KiB)         |          word[1] (512 KiB)         | ... |
-* | +--------+--------+-----+--------+ | +--------+--------+-----+--------+ |     |
-* | | 0x0000 | 0x0001 | ... | 0xFFFF | | | 0x0000 | 0x0001 | ... | 0xFFFF | |     |
-* | +--------+--------+-----+--------+ | +--------+--------+-----+--------+ |     |
-* +------------------------------------+------------------------------------+-----+
-* pages 0..63                          pages 64..127                     word[N-1]
+*   Section 2 - counts[65536] (256 KiB, offset directory_offset):
+*     uint32_t counts[key] : total matched pages for 2-gram `key` (0x0000..0xFFFF)
 *
-* Mode 2: bitmap_layout::by_tile (tile_layout, flag_tile_major, default)
-*   tb = w & ~63, tw = min(64, total_words - tb)   (tile_words = 64, <= 32 MiB)
-*   index: words[tb * 65536 + key * tw + (w - tb)]
+*   Section 3 - words payload (payload_bytes, offset payload_offset, tile-major):
+*     1 word      : 64 consecutive pages (uint64_t, 1 bit = 1 page)
+*     total_words : ceil(num_pages / 64); 65536 keys/word = 512 KiB/word
+*     tb = w & ~63, tw = min(64, total_words - tb)   (tile_words = 64, <= 32 MiB)
+*     index: words[tb * 65536 + key * tw + (w - tb)]
 *
-* +----------------------------------------------------------+---------------+-----+
-* |                tile[0] (tb=0, tw words)                  |    tile[1]    | ... |
-* | +-------------------------+-------------------------+--+ | (tb=64, ...)  |     |
-* | |   key=0x0000 (tw * 8B)  |   key=0x0001 (tw * 8B)  |..| |               |     |
-* | |  [w0][w1]...[w(tw-1)]   |  [w0][w1]...[w(tw-1)]   |  | |  0x0000..FFFF |     |
-* | +-------------------------+-------------------------+--+ |               |     |
-* +----------------------------------------------------------+---------------+-----+
-* 0                                                 tw*512KiB             last tile
+*     +----------------------------------------------------------+---------------+-----+
+*     |                tile[0] (tb=0, tw words)                  |    tile[1]    | ... |
+*     | +-------------------------+-------------------------+--+ | (tb=64, ...)  |     |
+*     | |   key=0x0000 (tw * 8B)  |   key=0x0001 (tw * 8B)  |..| |               |     |
+*     | |  [w0][w1]...[w(tw-1)]   |  [w0][w1]...[w(tw-1)]   |  | |  0x0000..FFFF |     |
+*     | +-------------------------+-------------------------+--+ |               |     |
+*     +----------------------------------------------------------+---------------+-----+
+*     0                                                 tw*512KiB             last tile
+*
+*   Section 4 - summary[65536][summary_words] (optional, flag_summary_blk64):
+*     offset        : payload_offset + payload_bytes (payload_end)
+*     1 summary bit : 8 bitmap words = 64 B = 1 cache line = 512 pages
+*     num_blocks    : ceil(total_words / 8)
+*     summary_words : ceil(num_blocks / 64)
+*     summary_bytes : summary_words * 65536 * 8 (bucket-major)
+*
+*   Section 5 - block_header[] (optional, flag_block_headers, little-endian):
+*     offset : block_headers_offset (>= payload_end + summary_bytes; file builders
+*              align up to HEXBITMAP_SECTION_ALIGN, in-memory build_buffer appends
+*              directly at meta_end; omitted with offset/count = 0 for non-PE inputs)
+*     entries: flat array sorted by data_offset, split at both tile and PE section
+*              boundaries so each entry covers at most one section (O(log N) lookup).
+*     64 B entry layout:
+*       0x00  hash (u64)        : 64-bit hash of covered source bytes (0 when unused)
+*       0x08  data_offset (u64) : starting FOA
+*       0x10  rva_offset (u64)  : starting RVA relative to module base
+*       0x18  data_size (u32)   : mapped raw byte length
+*       0x1C  page_count (u32)  : indexed pages spanned by this block
+*       0x20  reserved[4] (32 B): zero-filled
 *
 * Quick start:
 *
 *   #include <hex_bitmap_builder.hpp>
 *
 *   // 1. Zero-copy build into caller-owned buffer (stack / arena / shm / mmap):
-*   std::size_t need = bitmap_compiler::required_bytes(buf.size(), 4096);
-*   bitmap_gram idx{};
-*   bitmap_compiler::build_into(idx, buf, dst_ptr, need, 4096);
+*   std::uint64_t need = bitmap_compiler::required_bytes(buf.size(), 4096);
+*   bitmap_gram_view view{};
+*   bitmap_compiler::build_into(view, buf, dst_ptr, static_cast<std::size_t>(need), 4096);
 *
-*   // 2. Owned build (reuses `idx`'s buffer across rebuilds; optional simd_mode):
+*   // 2. Owned build (reuses `idx`'s buffer across rebuilds; embeds block_header[] for PE):
+*   bitmap_gram idx{};
 *   bitmap_compiler::build(idx, buf, 4096, simd_mode::auto_select);
 *
-*   // 3. Streaming file build & sync live in <hex_bitmap_file.hpp>:
+*   // 3. Streaming file build lives in <hex_bitmap_file.hpp>:
 *   //    bitmap_file::build_to_file(buf, "module.hit", 4096);
 */
 
@@ -110,7 +140,7 @@ struct build_scratch
     std::vector<std::uint8_t>  planes;       // Planar 8 x 65536 scratch buffer (512 KiB).
     std::vector<std::uint64_t> tile;         // Tile staging buffer (cur_tile_words * 65536, <= 32 MiB; by_tile only).
     std::vector<std::uint32_t> counts;       // Optional cardinality table (65536 counters, 256 KiB).
-    std::uint8_t*              tile_summary = nullptr; // Optional per-tile 64B-block summary output (65536 bytes, 1 byte/bucket).
+    std::uint8_t* tile_summary = nullptr; // Optional per-tile 64B-block summary output (65536 bytes, 1 byte/bucket).
 };
 
 namespace details
@@ -182,22 +212,20 @@ namespace details
     // chunks equals ceil(num_pages / 64). Each word stores 65536 uint64_t buckets
     // (512 KiB). Division check guards against uint64_t multiplication overflow.
     static inline bool compute_total_payload(const build_input& ctx,
-                                             std::uint64_t& total,
-                                             bitmap_layout layout = bitmap_layout::by_tile) noexcept
+                                             std::uint64_t& ref_total) noexcept
     {
         std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages);
-        const std::uint64_t word_bytes = static_cast<std::uint64_t>(details::layout_word_bytes(layout));
+        const std::uint64_t word_bytes = static_cast<std::uint64_t>(details::tile_word_bytes);
 
         if (total_words > details::offset_mask / word_bytes)
             return false;
 
-        total = total_words * word_bytes;
+        ref_total = total_words * word_bytes;
         return true;
     }
 
     static inline std::uint64_t required_bytes_u64(std::size_t data_size,
-                                                   std::size_t page_size,
-                                                   bitmap_layout layout = bitmap_layout::by_tile) noexcept
+                                                   std::size_t page_size) noexcept
     {
         std::uint32_t pshift = details::page_size_to_shift(page_size);
 
@@ -222,67 +250,20 @@ namespace details
 
         std::uint64_t total_payload = 0;
 
-        if (!compute_total_payload(ctx, total_payload, layout))
+        if (!compute_total_payload(ctx, total_payload))
             return 0;
 
         std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages);
-        std::uint64_t summary_bytes = details::layout_summary_bytes(total_words, layout);
+        std::uint64_t summary_bytes = details::summary_byte_size(total_words);
         if (total_payload + summary_bytes > details::offset_mask)
             return 0;
 
         return HEXBITMAP_HEADER_AND_COUNTS + total_payload + summary_bytes;
     }
 
-    // Fast zero-dependency 64-bit hash for per-word block metadata.
-    static inline std::uint64_t hash_block_64(const std::uint8_t* p, std::size_t n) noexcept
-    {
-        auto mix = [] (std::uint64_t x) noexcept {
-            x ^= x >> 30;
-            x *= 0xbf58476d1ce4e5b9ULL;
-            x ^= x >> 27;
-            x *= 0x94d049bb133111ebULL;
-            x ^= x >> 31;
-            return x;
-        };
-
-        std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ static_cast<std::uint64_t>(n);
-        std::size_t i = 0;
-        for (; i + sizeof(std::uint64_t) <= n; i += sizeof(std::uint64_t)) {
-            std::uint64_t v = 0;
-            std::memcpy(&v, p + i, sizeof(v));
-            h = mix(h ^ v);
-        }
-        if (i < n) {
-            std::uint64_t tail = 0;
-            std::memcpy(&tail, p + i, n - i);
-            h = mix(h ^ tail);
-        }
-        return h;
-    }
-
-    static inline details::word_block_header make_word_block_header(const build_input& ctx,
-                                                                    std::size_t first_page,
-                                                                    std::uint64_t base_offset = 0) noexcept
-    {
-        const std::size_t page_count = std::min<std::size_t>(64, ctx.num_pages - first_page);
-        const std::size_t beg = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(first_page, ctx.page_shift));
-        const std::size_t raw_len = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_BYTES(page_count, ctx.page_shift));
-        const std::size_t data_len = (beg < ctx.size) ? std::min(raw_len, ctx.size - beg) : 0;
-        // Include the +1 cross-page boundary byte so edits at the start of the next word invalidate this hash.
-        const std::size_t hash_len = (beg < ctx.size) ? std::min(raw_len + 1, ctx.size - beg) : 0;
-
-        details::word_block_header bh{};
-        bh.hash = hash_block_64(ctx.bytes + beg, hash_len);
-        bh.data_offset = base_offset + static_cast<std::uint64_t>(beg);
-        bh.data_size = static_cast<std::uint32_t>(data_len);
-        bh.page_count = static_cast<std::uint32_t>(page_count);
-
-        return bh;
-    }
-
     static inline details::file_header make_header(const build_input& ctx,
                                                    std::uint64_t total_payload,
-                                                   std::uint32_t flags) noexcept
+                                                   std::uint32_t flags = details::default_flags) noexcept
     {
         details::file_header hdr{};
         std::memcpy(hdr.magic, details::magic.data(), sizeof(hdr.magic));
@@ -301,50 +282,21 @@ namespace details
 
     static inline bool make_plan(std::size_t data_size,
                                  std::size_t page_size,
-                                 bitmap_layout layout, bitmap_plan& bp) noexcept
+                                 bitmap_plan& ref_bp) noexcept
     {
-        if (!build_context_meta(data_size, page_size, bp.ctx) ||
-            !compute_total_payload(bp.ctx, bp.payload_bytes, layout))
+        if (!build_context_meta(data_size, page_size, ref_bp.ctx) ||
+            !compute_total_payload(ref_bp.ctx, ref_bp.payload_bytes))
             return false;
 
-        bp.hdr = make_header(bp.ctx, bp.payload_bytes, static_cast<std::uint32_t>(layout));
-        bp.total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(bp.ctx.num_pages));
-        bp.summary_words = details::layout_summary_words(bp.total_words, bp.hdr.flags);
-        bp.summary_bytes = details::layout_summary_bytes(bp.total_words, bp.hdr.flags);
-        if (bp.payload_bytes + bp.summary_bytes > details::offset_mask)
+        ref_bp.hdr = make_header(ref_bp.ctx, ref_bp.payload_bytes);
+        ref_bp.total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(ref_bp.ctx.num_pages));
+        ref_bp.summary_words = details::summary_word_count(ref_bp.total_words, ref_bp.hdr.flags);
+        ref_bp.summary_bytes = details::summary_byte_size(ref_bp.total_words, ref_bp.hdr.flags);
+        if (ref_bp.payload_bytes + ref_bp.summary_bytes > details::offset_mask)
             return false;
-        bp.file_bytes = HEXBITMAP_HEADER_AND_COUNTS + bp.payload_bytes + bp.summary_bytes;
+        ref_bp.file_bytes = HEXBITMAP_HEADER_AND_COUNTS + ref_bp.payload_bytes + ref_bp.summary_bytes;
 
         return true;
-    }
-
-    // Thread-local 512 KiB scratch buffer for a single bitmap word (used by sync paths).
-    static inline std::uint64_t* thread_scratch_word(std::size_t slot)
-    {
-        static thread_local std::unique_ptr<std::uint64_t[]> tl_words[2];
-
-        if (!tl_words[slot])
-            tl_words[slot] = std::make_unique_for_overwrite<std::uint64_t[]>(buckets);
-
-        return tl_words[slot].get();
-    }
-
-    static inline bool apply_counts_delta(std::uint32_t* counts,
-                                          const std::uint64_t* old_w,
-                                          const std::uint64_t* new_w) noexcept
-    {
-        bool changed = false;
-        for (std::size_t k = 0; k < buckets; ++k) {
-            const std::uint64_t ov = old_w[k];
-            const std::uint64_t nv = new_w ? new_w[k] : 0ULL;
-            if (nv != ov) {
-                counts[k] = static_cast<std::uint32_t>(
-                    static_cast<std::int64_t>(counts[k]) +
-                    std::popcount(nv) - std::popcount(ov));
-                changed = true;
-            }
-        }
-        return changed;
     }
 
     // Store policy tags selected at compile time to avoid branches in inner loops:
@@ -707,17 +659,10 @@ namespace details
         store_traits<T, S>::fence();
     }
 
-    // Non-temporal stream-store dispatch traits shared by both layout engines:
-    //   - `pack_to_u64` : direct stripe pack (used by layout_word_major).
-    //   - `copy_strip`  : aligned 64B-multiple strip flush (used by layout_tile_major).
+    // Non-temporal stream-store dispatch traits for aligned 64B-multiple strip flushes.
     template <typename T>
     struct stream_store_traits
     {
-        static inline void pack_to_u64(const std::uint8_t* planes, std::uint64_t* dst, bool) noexcept
-        {
-            pack_8_bytes_loop<T, store_cached>(planes, dst);
-        }
-
         static HEXMATCH_FORCEINLINE void copy_strip(std::uint64_t* dst,
                                                     const std::uint64_t* src,
                                                     std::size_t count_u64,
@@ -732,14 +677,6 @@ namespace details
     template <typename T>
     struct stream_store_enabled
     {
-        static inline void pack_to_u64(const std::uint8_t* planes, std::uint64_t* dst, bool nt_stream) noexcept
-        {
-            constexpr std::uintptr_t kAlignMask = details::simd_traits<T>::block - 1;
-            bool aligned = nt_stream &&
-                ((reinterpret_cast<std::uintptr_t>(dst) & kAlignMask) == 0u);
-            aligned ? pack_8_bytes_loop<T, store_stream>(planes, dst) : pack_8_bytes_loop<T, store_cached>(planes, dst);
-        }
-
         static HEXMATCH_FORCEINLINE void copy_strip(std::uint64_t* dst,
                                                     const std::uint64_t* src,
                                                     std::size_t count_u64,
@@ -775,42 +712,6 @@ namespace details
     template <> struct stream_store_traits<details::avx512> : stream_store_enabled<details::avx512> {};
 #endif
 
-    // Endian-neutral SWAR per-byte popcount for 8 consecutive 2-gram buckets.
-    static HEXMATCH_FORCEINLINE std::uint64_t popcount_bytes8(const std::uint8_t* p) noexcept
-    {
-        std::uint64_t x;
-        std::memcpy(&x, p, sizeof(x));
-        x -= (x >> 1) & 0x5555555555555555ULL;
-        x = (x & 0x3333333333333333ULL) + ((x >> 2) & 0x3333333333333333ULL);
-        return (x + (x >> 4)) & 0x0F0F0F0F0F0F0F0FULL;
-    }
-
-    // Accumulates 64-page cardinalities directly from L2-hot `planes` without
-    // reading back cold NT-streamed output stripes (used by `word_layout`).
-    static inline void accumulate_counts_planes(const std::uint8_t* planes, std::uint32_t* counts) noexcept
-    {
-        const std::uint8_t* r0 = planes + 0 * buckets;
-        const std::uint8_t* r1 = planes + 1 * buckets;
-        const std::uint8_t* r2 = planes + 2 * buckets;
-        const std::uint8_t* r3 = planes + 3 * buckets;
-        const std::uint8_t* r4 = planes + 4 * buckets;
-        const std::uint8_t* r5 = planes + 5 * buckets;
-        const std::uint8_t* r6 = planes + 6 * buckets;
-        const std::uint8_t* r7 = planes + 7 * buckets;
-
-        for (std::size_t k = 0; k < buckets; k += 8) {
-            std::uint64_t sum =
-                popcount_bytes8(r0 + k) + popcount_bytes8(r1 + k) +
-                popcount_bytes8(r2 + k) + popcount_bytes8(r3 + k) +
-                popcount_bytes8(r4 + k) + popcount_bytes8(r5 + k) +
-                popcount_bytes8(r6 + k) + popcount_bytes8(r7 + k);
-            std::uint8_t lanes[8];
-            std::memcpy(lanes, &sum, sizeof(lanes));
-            for (std::size_t i = 0; i < 8; ++i)
-                counts[k + i] += lanes[i];
-        }
-    }
-
     struct memory_sink
     {
         std::uint8_t* base;      // Start of the caller-provided destination buffer.
@@ -819,7 +720,7 @@ namespace details
 
         bool write_header(const details::file_header& hdr) noexcept
         {
-            std::memcpy(base, &hdr, sizeof(hdr));
+            std::memcpy(base, &hdr, sizeof(details::file_header));
             cursor = reinterpret_cast<std::uint64_t*>(base + hdr.payload_offset);
             return true;
         }
@@ -837,43 +738,7 @@ namespace details
             return true;
         }
 
-        // Direct stripe interface (layout_word_major with per-word block header)
-        std::uint64_t* acquire_word_payload(const details::word_block_header& bh) noexcept
-        {
-            std::memcpy(cursor, &bh, sizeof(bh));
-            return cursor + details::word_hdr_u64;
-        }
-        bool use_nt_stream() const noexcept { return nt_stream; }
-        bool commit_word_with_header() noexcept
-        {
-            cursor += details::word_stride_u64;
-            return true;
-        }
-
-        // Shared run_word_blocks hooks (build path: zero-overhead skip_word)
-        bool begin(const build_input& ctx, std::uint64_t total_payload,
-                   std::uint32_t flags, std::uint32_t* counts) noexcept
-        {
-            if (!write_header(make_header(ctx, total_payload, flags)))
-                return false;
-            std::memset(counts, 0, counts_bytes);
-            return true;
-        }
-        static constexpr bool skip_word(std::size_t, const details::word_block_header&) noexcept { return false; }
-        template <typename T>
-        bool emit_word(std::size_t, const details::word_block_header& bh,
-                       const std::uint8_t* planes, std::uint32_t* counts, bool nt) noexcept
-        {
-            accumulate_counts_planes(planes, counts);
-            stream_store_traits<T>::pack_to_u64(planes, acquire_word_payload(bh), nt);
-            return commit_word_with_header();
-        }
-        bool finish(const build_input&, std::uint64_t, std::uint32_t, std::uint32_t* counts) noexcept
-        {
-            return write_counts(counts);
-        }
-
-        // Transposed strip interface (layout_tile_major)
+        // Transposed strip interface
         template <typename T>
         bool write_strip(const std::uint64_t* src, std::size_t count_u64) noexcept
         {
@@ -975,201 +840,57 @@ namespace details
         }
     }
 
-    struct mem_word_source
-    {
-        const build_input& ctx;
-
-        bool load(std::size_t fp, build_input& wctx, std::size_t& local_fp, std::uint64_t& data_offset) const noexcept
-        {
-            wctx = ctx;
-            local_fp = fp;
-            data_offset = HEXBITMAP_PAGES_TO_BYTES(fp, ctx.page_shift);
-            return true;
-        }
-    };
-
-    // Unified word-block driver shared by full build, memory sync, and file sync.
-    template <typename T, typename S, typename Src>
-    static inline bool run_word_blocks_from(const build_input& ctx,
-                                            std::uint64_t total_payload,
-                                            std::uint32_t flags,
-                                            S& sink,
-                                            Src& src)
-    {
-        build_scratch scratch{};
-        scratch.planes.resize(8 * buckets);
-        scratch.counts.resize(buckets);
-        std::uint8_t* planes = scratch.planes.data();
-        std::uint32_t* counts = scratch.counts.data();
-
-        if (!sink.begin(ctx, total_payload, flags, counts))
-            return false;
-
-        const bool nt_stream = sink.use_nt_stream();
-
-        for (std::size_t fp = 0, w = 0; fp < ctx.num_pages; fp += 64, ++w)
-        {
-            build_input wctx{};
-            std::size_t local_fp = 0;
-            std::uint64_t data_offset = 0;
-
-            if (!src.load(fp, wctx, local_fp, data_offset))
-                return false;
-
-            auto bh = make_word_block_header(wctx, local_fp);
-            bh.data_offset = data_offset;
-
-            if (sink.skip_word(w, bh))
-                continue;
-
-            scan_64_pages<T>(wctx, local_fp, planes);
-
-            if (!sink.template emit_word<T>(w, bh, planes, counts, nt_stream))
-                return false;
-        }
-
-        return sink.finish(ctx, total_payload, flags, counts);
-    }
-
-    template <typename T, typename S>
-    static inline bool run_word_blocks(const build_input& ctx,
-                                       std::uint64_t total_payload,
-                                       std::uint32_t flags,
-                                       S& sink)
-    {
-        mem_word_source src{ ctx };
-        return run_word_blocks_from<T>(ctx, total_payload, flags, sink, src);
-    }
-
-    // Differential sync sink for fixed-size in-place memory / rw mmap updates.
-    struct sync_memory_sink
-    {
-        std::uint32_t* counts_dst;
-        std::uint64_t* words_dst;
-        std::uint64_t* new_w;
-        bool           counts_changed = false;
-
-        bool use_nt_stream() const noexcept { return false; }
-
-        bool begin(const build_input&, std::uint64_t, std::uint32_t, std::uint32_t* counts) noexcept
-        {
-            std::memcpy(counts, counts_dst, counts_bytes);
-            return true;
-        }
-
-        bool skip_word(std::size_t w, const details::word_block_header& bh) const noexcept
-        {
-            details::word_block_header old_bh{};
-            std::memcpy(&old_bh, words_dst + w * details::word_stride_u64, sizeof(old_bh));
-            return old_bh.hash == bh.hash &&
-                old_bh.data_size == bh.data_size &&
-                old_bh.page_count == bh.page_count;
-        }
-
-        template <typename T>
-        bool emit_word(std::size_t w, const details::word_block_header& bh,
-                       const std::uint8_t* planes, std::uint32_t* counts, bool) noexcept
-        {
-            std::uint64_t* blk = words_dst + w * details::word_stride_u64;
-            std::uint64_t* dst = blk + details::word_hdr_u64;
-            pack_8_bytes_loop<T, store_cached>(planes, new_w);
-            counts_changed |= apply_counts_delta(counts, dst, new_w);
-            std::memcpy(blk, &bh, sizeof(bh));
-            std::memcpy(dst, new_w, details::word_payload_bytes);
-            return true;
-        }
-
-        bool finish(const build_input&, std::uint64_t, std::uint32_t, std::uint32_t* counts) noexcept
-        {
-            if (counts_changed)
-                std::memcpy(counts_dst, counts, counts_bytes);
-            return true;
-        }
-    };
-
-    // Pluggable build layout engines (`build_layout<bitmap_layout>`):
-    //   - word_layout : zero-transpose direct stripe stream (512 KiB scratch).
-    //   - tile_layout : packs up to tile_words (64) words, then cache-blocked
-    //                  transposes each tile into bucket-contiguous order.
-    template <bitmap_layout>
-    struct build_layout;
-
-    template <>
-    struct build_layout<bitmap_layout::by_word>
-    {
-        template <typename T, typename S>
-        static inline bool execute(const build_input& ctx, std::uint64_t total_payload, S& sink)
-        {
-            return run_word_blocks<T>(
-                ctx, total_payload, static_cast<std::uint32_t>(bitmap_layout::by_word), sink);
-        }
-    };
-
-    template <>
-    struct build_layout<bitmap_layout::by_tile>
-    {
-        template <typename T, typename S>
-        static inline bool execute(const build_input& ctx, std::uint64_t total_payload, S& sink)
-        {
-            auto hdr = make_header(
-                ctx, total_payload, static_cast<std::uint32_t>(bitmap_layout::by_tile));
-
-            if (!sink.write_header(hdr))
-                return false;
-
-            std::size_t total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages));
-            std::size_t max_tile_words = std::min(tile_words, total_words);
-            std::size_t summary_words = details::layout_summary_words(total_words, hdr.flags);
-            std::vector<std::uint64_t> summary(buckets * summary_words, 0ULL);
-            std::vector<std::uint8_t> tile_summary(summary_words ? buckets : 0);
-
-            build_scratch scratch{};
-            scratch.planes.resize(8 * buckets);
-            scratch.counts.resize(buckets);
-            scratch.tile.resize(max_tile_words * buckets);
-            std::uint8_t* planes = scratch.planes.data();
-            std::uint32_t* counts = scratch.counts.data();
-            std::uint64_t* tile_src = scratch.tile.data();
-
-            for (std::size_t tile_beg = 0, tile_idx = 0; tile_beg < total_words; tile_beg += tile_words, ++tile_idx) {
-                std::size_t cur_tile_words = std::min(tile_words, total_words - tile_beg);
-                for (std::size_t tw = 0; tw < cur_tile_words; ++tw) {
-                    scan_64_pages<T>(ctx, (tile_beg + tw) << 6, planes);
-                    pack_8_bytes_loop<T, store_cached>(planes, tile_src + tw * buckets);
-                }
-
-                if (!transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink,
-                                               summary_words ? tile_summary.data() : nullptr))
-                    return false;
-
-                if (summary_words) {
-                    std::size_t sw = tile_idx >> 3;
-                    std::size_t shift = (tile_idx & 7) << 3;
-                    for (std::size_t key = 0; key < buckets; ++key) {
-                        if (tile_summary[key])
-                            summary[key * summary_words + sw] |= static_cast<std::uint64_t>(tile_summary[key]) << shift;
-                    }
-                }
-            }
-
-            if (summary_words && !sink.write_summary(summary.data(), summary.size() * sizeof(std::uint64_t)))
-                return false;
-
-            return sink.write_counts(counts);
-        }
-    };
-
+    // Tile-major build engine: packs up to tile_words (64) words, then
+    // cache-blocked transposes each tile into bucket-contiguous order.
     template <typename T, typename S>
     static inline bool build_index(const build_input& ctx,
                                    std::uint64_t total_payload,
-                                   bitmap_layout layout,
                                    S& sink)
     {
-        switch (layout) {
-            case bitmap_layout::by_tile: return build_layout<bitmap_layout::by_tile>::template execute<T>(ctx, total_payload, sink);
-            case bitmap_layout::by_word: return build_layout<bitmap_layout::by_word>::template execute<T>(ctx, total_payload, sink);
-            default: return false;
+        auto hdr = make_header(ctx, total_payload);
+
+        if (!sink.write_header(hdr))
+            return false;
+
+        std::size_t total_words = static_cast<std::size_t>(HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages));
+        std::size_t max_tile_words = std::min(tile_words, total_words);
+        std::size_t summary_words = details::summary_word_count(total_words, hdr.flags);
+        std::vector<std::uint64_t> summary(buckets * summary_words, 0ULL);
+        std::vector<std::uint8_t> tile_summary(summary_words ? buckets : 0);
+
+        build_scratch scratch{};
+        scratch.planes.resize(8 * buckets);
+        scratch.counts.resize(buckets);
+        scratch.tile.resize(max_tile_words * buckets);
+        std::uint8_t* planes = scratch.planes.data();
+        std::uint32_t* counts = scratch.counts.data();
+        std::uint64_t* tile_src = scratch.tile.data();
+
+        for (std::size_t tile_beg = 0, tile_idx = 0; tile_beg < total_words; tile_beg += tile_words, ++tile_idx) {
+            std::size_t cur_tile_words = std::min(tile_words, total_words - tile_beg);
+            for (std::size_t tw = 0; tw < cur_tile_words; ++tw) {
+                scan_64_pages<T>(ctx, (tile_beg + tw) << 6, planes);
+                pack_8_bytes_loop<T, store_cached>(planes, tile_src + tw * buckets);
+            }
+
+            if (!transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink,
+                                           summary_words ? tile_summary.data() : nullptr))
+                return false;
+
+            if (summary_words) {
+                std::size_t sw = tile_idx >> 3;
+                std::size_t shift = (tile_idx & 7) << 3;
+                for (std::size_t key = 0; key < buckets; ++key) {
+                    if (tile_summary[key])
+                        summary[key * summary_words + sw] |= static_cast<std::uint64_t>(tile_summary[key]) << shift;
+                }
+            }
         }
+
+        if (summary_words && !sink.write_summary(summary.data(), summary.size() * sizeof(std::uint64_t)))
+            return false;
+
+        return sink.write_counts(counts);
     }
 
     template <typename F>
@@ -1206,14 +927,13 @@ namespace details
         }
     }
 
-    static inline std::size_t build_into_impl(const void* data,
+    static inline std::size_t build_into_impl(void* data,
                                               std::size_t size,
                                               void* dst,
                                               std::size_t dst_size,
                                               std::size_t page_size,
                                               bool nt_stream,
-                                              simd_mode mode,
-                                              bitmap_layout layout)
+                                              simd_mode mode)
     {
         build_input ctx{};
 
@@ -1222,11 +942,11 @@ namespace details
 
         std::uint64_t total_payload = 0;
 
-        if (!compute_total_payload(ctx, total_payload, layout))
+        if (!compute_total_payload(ctx, total_payload))
             return 0;
 
         std::uint64_t total_words = HEXBITMAP_PAGES_TO_WORDS(ctx.num_pages);
-        std::uint64_t summary_bytes = details::layout_summary_bytes(total_words, layout);
+        std::uint64_t summary_bytes = details::summary_byte_size(total_words);
         if (total_payload + summary_bytes > details::offset_mask)
             return 0;
 
@@ -1241,7 +961,7 @@ namespace details
 
             if (!dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
             {
-                return build_index<T>(ctx, total_payload, layout, sink);
+                return build_index<T>(ctx, total_payload, sink);
             }))
             {
                 return 0;
@@ -1257,92 +977,131 @@ namespace details
         return 0;
     }
 
-    static inline bitmap_buffer build_buffer_impl(const void* data,
+    // Extracts PE32/PE32+ FOA->RVA mappings and splits any section spanning
+    // multiple tiles along tile boundaries into flat `block_header` entries
+    // sorted by `data_offset` (stored in little-endian order for .hit output).
+    // Returns false (leaving `ref_out` empty) for non-PE inputs.
+    static inline bool try_pe_block_headers(void* data,
+                                            std::size_t size,
+                                            std::size_t page_size,
+                                            std::vector<block_header>& ref_out)
+    {
+        if (!data || size < sizeof(dos_header))
+            return false;
+
+        std::uint32_t pshift = details::page_size_to_shift(page_size);
+        if (pshift == 0)
+            return false;
+
+        std::uint8_t* bytes = static_cast<std::uint8_t*>(data);
+        if (bytes[0] != static_cast<std::uint8_t>(dos_magic & 0xFFu) ||
+            bytes[1] != static_cast<std::uint8_t>(dos_magic >> 8))
+            return false;
+
+        std::vector<block_header> raw_sections;
+        if (!pe_build_section_map(bytes, size, raw_sections))
+            return false;
+
+        std::uint64_t tile_bytes = static_cast<std::uint64_t>(details::tile_words) *
+            static_cast<std::uint64_t>(details::pages_per_word) *
+            static_cast<std::uint64_t>(page_size);
+
+        for (block_header sec : raw_sections)
+        {
+            decode_endian(sec);
+            if (sec.data_size == 0)
+                continue;
+
+            std::uint64_t sec_end = sec.data_offset + sec.data_size;
+            std::uint64_t cur_off = sec.data_offset;
+            while (cur_off < sec_end)
+            {
+                std::uint64_t tile_end = ((cur_off / tile_bytes) + 1) * tile_bytes;
+                std::uint64_t chunk_end = std::min(sec_end, tile_end);
+                std::uint64_t first_page = cur_off >> pshift;
+                std::uint64_t last_page = (chunk_end - 1) >> pshift;
+
+                block_header bh{};
+                bh.data_offset = cur_off;
+                bh.rva_offset = sec.rva_offset + (cur_off - sec.data_offset);
+                bh.data_size = static_cast<std::uint32_t>(chunk_end - cur_off);
+                bh.page_count = static_cast<std::uint32_t>(last_page - first_page + 1);
+                decode_endian(bh);
+                ref_out.push_back(bh);
+
+                cur_off = chunk_end;
+            }
+        }
+
+        return !ref_out.empty();
+    }
+
+    static inline void append_block_headers(bitmap_buffer& ref_buf,
+                                            const std::vector<block_header>& block_headers) noexcept
+    {
+        if (block_headers.empty())
+            return;
+
+        details::file_header hdr{};
+        std::memcpy(&hdr, ref_buf.data.get(), sizeof(details::file_header));
+
+        std::size_t bh_bytes = block_headers.size() * sizeof(block_header);
+        std::memcpy(ref_buf.data.get() + ref_buf.size, block_headers.data(), bh_bytes);
+        hdr.flags |= details::flag_block_headers;
+        hdr.block_headers_offset = static_cast<std::uint64_t>(ref_buf.size);
+        hdr.block_headers_count = static_cast<std::uint64_t>(block_headers.size());
+        ref_buf.size += bh_bytes;
+
+        std::memcpy(ref_buf.data.get(), &hdr, sizeof(details::file_header));
+    }
+
+    static inline bitmap_buffer build_buffer_impl(void* data,
                                                   std::size_t size,
                                                   std::size_t page_size,
                                                   simd_mode mode,
-                                                  bitmap_layout layout,
                                                   std::unique_ptr<std::uint8_t[]> reuse_buf = nullptr,
                                                   std::size_t reuse_cap = 0)
     {
-        std::uint64_t req_u64 = required_bytes_u64(size, page_size, layout);
-
+        std::uint64_t req_u64 = required_bytes_u64(size, page_size);
         if (!data || req_u64 == 0 || req_u64 > (std::numeric_limits<std::size_t>::max)())
             return {};
 
-        std::size_t req = static_cast<std::size_t>(req_u64);
         try
         {
-            bitmap_buffer ctx{};
-            bool reused = (reuse_buf != nullptr && reuse_cap >= req);
+            std::vector<block_header> block_headers;
+            try_pe_block_headers(data, size, page_size, block_headers);
 
+            std::uint64_t extra_u64 = static_cast<std::uint64_t>(block_headers.size()) * sizeof(block_header);
+            if (extra_u64 > (std::numeric_limits<std::size_t>::max)() - req_u64)
+                return {};
+
+            std::size_t base_req = static_cast<std::size_t>(req_u64);
+            std::size_t total_req = base_req + static_cast<std::size_t>(extra_u64);
+
+            bool reused = (reuse_buf != nullptr && reuse_cap >= total_req);
+
+            bitmap_buffer ctx{};
             if (reused) {
                 ctx.data = std::move(reuse_buf);
                 ctx.capacity = reuse_cap;
-            }
-
-            if (!reused) {
+            } else {
                 reuse_buf.reset();
-                ctx.data = std::make_unique_for_overwrite<std::uint8_t[]>(req);
-                ctx.capacity = req;
+                ctx.data = std::make_unique_for_overwrite<std::uint8_t[]>(total_req);
+                ctx.capacity = total_req;
             }
 
             // Use NT streaming stores on newly allocated buffers to avoid polluting CPU
             // caches with cold pages; keep reused buffers cacheable for immediate queries.
-            ctx.size = build_into_impl(data, size, ctx.data.get(), req, page_size, !reused, mode, layout);
-
+            ctx.size = build_into_impl(data, size, ctx.data.get(), base_req, page_size, !reused, mode);
             if (!ctx.size)
                 return {};
 
+            append_block_headers(ctx, block_headers);
             return ctx;
         }
         catch (const std::bad_alloc&)
         {
-
-        }
-
-        return {};
-    }
-
-    static inline bool sync_into_impl(void* dst,
-                                      std::size_t dst_size,
-                                      const void* data,
-                                      std::size_t size,
-                                      simd_mode mode)
-    {
-        auto* base = static_cast<std::uint8_t*>(dst);
-        bitmap_gram_view view{};
-
-        if (!details::bind_index_view(base, dst_size, view) ||
-            !(view.flags & details::flag_word_major) ||
-            !(view.flags & details::flag_block_header) ||
-            view.data_size != static_cast<std::uint64_t>(size))
-            return false;
-
-        build_input ctx{};
-        std::uint64_t total_payload = 0;
-
-        if (!build_context_from(data, size, HEXBITMAP_PAGE_SIZE(view.page_shift), ctx) ||
-            !compute_total_payload(ctx, total_payload, bitmap_layout::by_word))
-            return false;
-
-        try
-        {
-            sync_memory_sink sink
-            {
-                const_cast<std::uint32_t*>(view.counts),
-                const_cast<std::uint64_t*>(view.words),
-                thread_scratch_word(0)
-            };
-
-            return dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
-            {
-                return run_word_blocks<T>(ctx, total_payload, view.flags, sink);
-            });
-        }
-        catch (const std::bad_alloc&)
-        {
-            return false;
+            return {};
         }
     }
 
@@ -1363,39 +1122,6 @@ namespace details
         template <typename T>
         static constexpr bool flush_tile() noexcept { return true; }
     };
-
-    // Builds `word_count` consecutive 64-page word blocks starting at `word_begin`
-    // in word-major layout (each block is a 64-byte header followed by a 512 KiB bitmap).
-    // When `scratch.counts` has at least `buckets` elements, per-2-gram page counts
-    // are accumulated into it.
-    template <typename T>
-    static inline bool build_word_range(const build_input& ctx,
-                                        std::size_t word_begin,
-                                        std::size_t word_count,
-                                        std::uint8_t* dst,
-                                        build_scratch& scratch,
-                                        std::uint64_t base_offset = 0)
-    {
-        std::uint8_t* planes = scratch.planes.data();
-        std::uint32_t* counts = (scratch.counts.size() >= buckets) ? scratch.counts.data() : nullptr;
-
-        for (std::size_t i = 0; i < word_count; ++i)
-        {
-            std::size_t fp = (word_begin + i) << 6;
-            auto bh = make_word_block_header(ctx, fp, base_offset);
-            scan_64_pages<T>(ctx, fp, planes);
-
-            if (counts)
-                accumulate_counts_planes(planes, counts);
-
-            std::uint8_t* blk = dst + i * details::word_stride_bytes;
-            std::memcpy(blk, &bh, sizeof(bh));
-            pack_8_bytes_loop<T, store_cached>(
-                planes, reinterpret_cast<std::uint64_t*>(blk + details::word_header_bytes));
-        }
-
-        return true;
-    }
 
     // Builds a single tile-major block covering `cur_tile_words` words starting at
     // `tile_word_begin`, packing into `scratch.tile` and transposing directly into `dst`.
@@ -1431,8 +1157,8 @@ namespace details
         return transpose_tile_to_sink<T>(tile_src, cur_tile_words, counts, sink, scratch.tile_summary);
     }
 
-    // Validates block bounds, layout invariants, and output capacity, then dispatches
-    // to the word-major or tile-major block encoder. Returns bytes written, or 0 on error.
+    // Validates block bounds, tile-major invariants, and output capacity, then encodes
+    // the tile block. Returns bytes written, or 0 on error.
     // Thread-safe when each concurrent worker or coroutine owns its own `build_scratch`.
     static inline std::size_t build_block_impl(const void* data,
                                                std::size_t size,
@@ -1442,8 +1168,7 @@ namespace details
                                                std::size_t dst_size,
                                                build_scratch& scratch,
                                                std::size_t page_size,
-                                               simd_mode mode,
-                                               bitmap_layout layout)
+                                               simd_mode mode)
     {
         build_input ctx{};
 
@@ -1454,18 +1179,13 @@ namespace details
         if (word_begin >= total_words || word_count > total_words - word_begin)
             return 0;
 
-        std::uint32_t flags = static_cast<std::uint32_t>(layout);
-        if (!details::is_valid_layout_flags(flags))
-            return 0;
-
         // Enforce tile-major invariants: `word_begin` must be aligned to `tile_words` (64),
         // and `word_count` must match the exact width of that tile (clamped at the tail).
-        if ((flags & details::flag_tile_major) &&
-            ((word_begin & (tile_words - 1)) != 0 ||
-             word_count != std::min(tile_words, total_words - word_begin)))
+        if ((word_begin & (tile_words - 1)) != 0 ||
+            word_count != std::min(tile_words, total_words - word_begin))
             return 0;
 
-        std::size_t stride = details::layout_word_bytes(flags);
+        std::size_t stride = details::tile_word_bytes;
 
         // Divide first to prevent integer overflow while verifying destination capacity.
         if (word_count > dst_size / stride)
@@ -1477,14 +1197,12 @@ namespace details
         {
             if (scratch.planes.size() < 8 * buckets)
                 scratch.planes.resize(8 * buckets);
-            if ((flags & details::flag_tile_major) && scratch.tile.size() < word_count * buckets)
+            if (scratch.tile.size() < word_count * buckets)
                 scratch.tile.resize(word_count * buckets);
 
             return dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
             {
-                return (flags & details::flag_word_major)
-                    ? build_word_range<T>(ctx, word_begin, word_count, static_cast<std::uint8_t*>(dst), scratch)
-                    : build_tile_block<T>(ctx, word_begin, word_count, static_cast<std::uint8_t*>(dst), scratch);
+                return build_tile_block<T>(ctx, word_begin, word_count, static_cast<std::uint8_t*>(dst), scratch);
             }) ? out_bytes : 0;
         }
         catch (const std::bad_alloc&) {}
@@ -1495,8 +1213,7 @@ namespace details
     // Builds `word_count` consecutive word blocks from a standalone input slice starting
     // at global file byte offset `base_offset` (which must align to a 64-page word boundary).
     // Callers must include +1 lookahead byte beyond `word_count * 64 * page_size` whenever
-    // the source file continues past this slice so cross-page 2-grams and block hashes match
-    // full-buffer builds byte-for-byte.
+    // the source file continues past this slice so cross-page 2-grams match full-buffer builds.
     static inline std::size_t build_block_slice_impl(const void* slice_data,
                                                      std::size_t slice_size,
                                                      std::uint64_t base_offset,
@@ -1505,8 +1222,7 @@ namespace details
                                                      std::size_t dst_size,
                                                      build_scratch& scratch,
                                                      std::size_t page_size,
-                                                     simd_mode mode,
-                                                     bitmap_layout layout)
+                                                     simd_mode mode)
     {
         std::uint32_t pshift = details::page_size_to_shift(page_size);
         if (!slice_data || !dst || word_count == 0 || pshift == 0)
@@ -1540,18 +1256,13 @@ namespace details
         if (word_count > slice_words)
             return 0;
 
-        std::uint32_t flags = static_cast<std::uint32_t>(layout);
-        if (!details::is_valid_layout_flags(flags))
-            return 0;
-
         std::uint64_t base_word = base_offset / input_word_bytes;
-        if ((flags & details::flag_tile_major) &&
-            ((base_word & (tile_words - 1)) != 0 ||
-             word_count > tile_words ||
-             (word_count < tile_words && word_count != slice_words)))
+        if ((base_word & (tile_words - 1)) != 0 ||
+            word_count > tile_words ||
+            (word_count < tile_words && word_count != slice_words))
             return 0;
 
-        std::size_t stride = details::layout_word_bytes(flags);
+        std::size_t stride = details::tile_word_bytes;
         if (word_count > dst_size / stride)
             return 0;
 
@@ -1561,14 +1272,12 @@ namespace details
         {
             if (scratch.planes.size() < 8 * buckets)
                 scratch.planes.resize(8 * buckets);
-            if ((flags & details::flag_tile_major) && scratch.tile.size() < word_count * buckets)
+            if (scratch.tile.size() < word_count * buckets)
                 scratch.tile.resize(word_count * buckets);
 
             return dispatch_mode(mode, [&]<typename T>(std::type_identity<T>)
             {
-                return (flags & details::flag_word_major)
-                    ? build_word_range<T>(ctx, 0, word_count, static_cast<std::uint8_t*>(dst), scratch, base_offset)
-                    : build_tile_block<T>(ctx, 0, word_count, static_cast<std::uint8_t*>(dst), scratch);
+                return build_tile_block<T>(ctx, 0, word_count, static_cast<std::uint8_t*>(dst), scratch);
             }) ? out_bytes : 0;
         }
         catch (const std::bad_alloc&) {}
@@ -1582,35 +1291,32 @@ struct bitmap_compiler
 {
     // Exact flat index size in bytes (O(1), 0 on invalid parameters)
     static std::uint64_t required_bytes(std::size_t data_size,
-                                        std::size_t page_size = 4096,
-                                        bitmap_layout layout = bitmap_layout::by_tile) noexcept
+                                        std::size_t page_size = 4096) noexcept
     {
-        return details::required_bytes_u64(data_size, page_size, layout);
+        return details::required_bytes_u64(data_size, page_size);
     }
 
     // Zero-copy build directly into caller-owned buffer `dst` (returns bytes written, 0 on error)
-    static std::size_t build_into(const void* data,
+    static std::size_t build_into(void* data,
                                   std::size_t size,
                                   void* dst,
                                   std::size_t dst_size,
                                   std::size_t page_size = 4096,
-                                  simd_mode mode = simd_mode::auto_select,
-                                  bitmap_layout layout = bitmap_layout::by_tile)
+                                  simd_mode mode = simd_mode::auto_select)
     {
-        return details::build_into_impl(data, size, dst, dst_size, page_size, false, mode, layout);
+        return details::build_into_impl(data, size, dst, dst_size, page_size, false, mode);
     }
 
     // Zero-copy build into `dst` and bind `out` as a read-only view (zero heap alloc for output)
     static bool build_into(bitmap_gram_view& bv,
-                           const void* data,
+                           void* data,
                            std::size_t size,
                            void* dst,
                            std::size_t dst_size,
                            std::size_t page_size = 4096,
-                           simd_mode mode = simd_mode::auto_select,
-                           bitmap_layout layout = bitmap_layout::by_tile)
+                           simd_mode mode = simd_mode::auto_select)
     {
-        std::size_t written = build_into(data, size, dst, dst_size, page_size, mode, layout);
+        std::size_t written = build_into(data, size, dst, dst_size, page_size, mode);
 
         if (written == 0) {
             bv = {};
@@ -1628,45 +1334,41 @@ struct bitmap_compiler
                            void* dst,
                            std::size_t dst_size,
                            std::size_t page_size = 4096,
-                           simd_mode mode = simd_mode::auto_select,
-                           bitmap_layout layout = bitmap_layout::by_tile)
+                           simd_mode mode = simd_mode::auto_select)
     {
         auto bytes = details::to_byte_range(range);
-        return build_into(bv, bytes.data(), bytes.size(), dst, dst_size, page_size, mode, layout);
+        return build_into(bv, bytes.data(), bytes.size(), dst, dst_size, page_size, mode);
     }
 
-    static bitmap_buffer build_buffer(const void* data,
+    static bitmap_buffer build_buffer(void* data,
                                       std::size_t size,
                                       std::size_t page_size = 4096,
-                                      simd_mode mode = simd_mode::auto_select,
-                                      bitmap_layout layout = bitmap_layout::by_tile)
+                                      simd_mode mode = simd_mode::auto_select)
     {
-        return details::build_buffer_impl(data, size, page_size, mode, layout);
+        return details::build_buffer_impl(data, size, page_size, mode);
     }
 
     template <typename V>
         requires details::is_container_buffer_v<V>
     static bitmap_buffer build_buffer(const V& range,
                                       std::size_t page_size = 4096,
-                                      simd_mode mode = simd_mode::auto_select,
-                                      bitmap_layout layout = bitmap_layout::by_tile)
+                                      simd_mode mode = simd_mode::auto_select)
     {
         auto bytes = details::to_byte_range(range);
-        return build_buffer(bytes.data(), bytes.size(), page_size, mode, layout);
+        return build_buffer(bytes.data(), bytes.size(), page_size, mode);
     }
 
     // Reuses `out`'s existing owned buffer when large enough (zero OS page-fault latency)
     static bool build(bitmap_gram& out,
-                      const void* data,
+                      void* data,
                       std::size_t size,
                       std::size_t page_size = 4096,
-                      simd_mode mode = simd_mode::auto_select,
-                      bitmap_layout layout = bitmap_layout::by_tile)
+                      simd_mode mode = simd_mode::auto_select)
     {
         std::size_t reuse_cap = 0;
         auto reuse_buf = bitmap_take_buffer(out, reuse_cap);
         auto buf = details::build_buffer_impl(
-            data, size, page_size, mode, layout, std::move(reuse_buf), reuse_cap);
+            data, size, page_size, mode, std::move(reuse_buf), reuse_cap);
 
         if (!buf) {
             bitmap_close(out);
@@ -1681,21 +1383,19 @@ struct bitmap_compiler
     static bool build(bitmap_gram& out,
                       const V& range,
                       std::size_t page_size = 4096,
-                      simd_mode mode = simd_mode::auto_select,
-                      bitmap_layout layout = bitmap_layout::by_tile)
+                      simd_mode mode = simd_mode::auto_select)
     {
         auto bytes = details::to_byte_range(range);
-        return build(out, bytes.data(), bytes.size(), page_size, mode, layout);
+        return build(out, bytes.data(), bytes.size(), page_size, mode);
     }
 
-    static bitmap_gram build(const void* data,
+    static bitmap_gram build(void* data,
                              std::size_t size,
                              std::size_t page_size = 4096,
-                             simd_mode mode = simd_mode::auto_select,
-                             bitmap_layout layout = bitmap_layout::by_tile)
+                             simd_mode mode = simd_mode::auto_select)
     {
         bitmap_gram idx{};
-        build(idx, data, size, page_size, mode, layout);
+        build(idx, data, size, page_size, mode);
         return idx;
     }
 
@@ -1703,74 +1403,31 @@ struct bitmap_compiler
         requires details::is_container_buffer_v<V>
     static bitmap_gram build(const V& range,
                              std::size_t page_size = 4096,
-                             simd_mode mode = simd_mode::auto_select,
-                             bitmap_layout layout = bitmap_layout::by_tile)
+                             simd_mode mode = simd_mode::auto_select)
     {
         auto bytes = details::to_byte_range(range);
-        return build(bytes.data(), bytes.size(), page_size, mode, layout);
+        return build(bytes.data(), bytes.size(), page_size, mode);
     }
 
-    // Differential in-place sync for fixed-size word_layout buffers (with flag_block_header).
-    static bool sync_into(void* dst,
-                          std::size_t dst_size,
-                          const void* data,
-                          std::size_t size,
-                          simd_mode mode = simd_mode::auto_select)
+    // Exact serialized size (in bytes) for `word_count` bitmap words.
+    static std::size_t block_bytes(std::size_t word_count) noexcept
     {
-        return details::sync_into_impl(dst, dst_size, data, size, mode);
-    }
-
-    template <typename V>
-        requires details::is_container_buffer_v<V>
-    static bool sync_into(void* dst,
-                          std::size_t dst_size,
-                          const V& range,
-                          simd_mode mode = simd_mode::auto_select)
-    {
-        auto bytes = details::to_byte_range(range);
-        return sync_into(dst, dst_size, bytes.data(), bytes.size(), mode);
-    }
-
-    static bool sync(bitmap_gram& dst,
-                     const void* data,
-                     std::size_t size,
-                     simd_mode mode = simd_mode::auto_select)
-    {
-        return sync_into(dst.data.get(), dst.size, data, size, mode);
-    }
-
-    template <typename V>
-        requires details::is_container_buffer_v<V>
-    static bool sync(bitmap_gram& dst,
-                     const V& range,
-                     simd_mode mode = simd_mode::auto_select)
-    {
-        auto bytes = details::to_byte_range(range);
-        return sync(dst, bytes.data(), bytes.size(), mode);
-    }
-
-    // Exact serialized size (in bytes) for `word_count` bitmap words in the given layout.
-    static std::size_t block_bytes(std::size_t word_count,
-                                   bitmap_layout layout = bitmap_layout::by_tile) noexcept
-    {
-        return word_count * details::layout_word_bytes(layout);
+        return word_count * details::tile_word_bytes;
     }
 
     // Starting byte offset of word block `word_begin` within a serialized index file
     // (includes `file_header` and `counts[65536]`).
-    static std::uint64_t block_file_offset(std::size_t word_begin,
-                                           bitmap_layout layout = bitmap_layout::by_tile) noexcept
+    static std::uint64_t block_file_offset(std::size_t word_begin) noexcept
     {
         return HEXBITMAP_HEADER_AND_COUNTS +
-            static_cast<std::uint64_t>(word_begin) * details::layout_word_bytes(layout);
+            static_cast<std::uint64_t>(word_begin) * details::tile_word_bytes;
     }
 
-    // Builds a single block range `[word_begin, word_begin + word_count)` directly into
-    // caller-owned memory `dst` for parallel/chunked index construction.
-    //   - `by_word` : `word_begin` may be any valid word index; `word_count >= 1`.
-    //   - `by_tile` : `word_begin` must be a multiple of 64 (tile_words), and
-    //                 `word_count` must equal `min(64, total_words - word_begin)`.
-    //   - `scratch` : per-worker reusable scratch buffers (`planes` and, for `by_tile`, `tile`
+    // Builds a single tile-major block range `[word_begin, word_begin + word_count)` directly
+    // into caller-owned memory `dst` for parallel/chunked index construction.
+    //   - `word_begin` must be a multiple of 64 (tile_words), and
+    //     `word_count` must equal `min(64, total_words - word_begin)`.
+    //   - `scratch` : per-worker reusable scratch buffers (`planes` and `tile`
     //                 are resized on demand; pre-size `counts` to 65536 to accumulate).
     // Returns bytes written to `dst`, or 0 on invalid arguments or allocation failure.
     static std::size_t build_block(const void* data,
@@ -1781,12 +1438,11 @@ struct bitmap_compiler
                                    std::size_t dst_size,
                                    build_scratch& scratch,
                                    std::size_t page_size = 4096,
-                                   simd_mode mode = simd_mode::auto_select,
-                                   bitmap_layout layout = bitmap_layout::by_tile)
+                                   simd_mode mode = simd_mode::auto_select)
     {
         return details::build_block_impl(
             data, size, word_begin, word_count, dst, dst_size,
-            scratch, page_size, mode, layout);
+            scratch, page_size, mode);
     }
 
     // Container-range convenience overload for `build_block`.
@@ -1799,12 +1455,11 @@ struct bitmap_compiler
                                    std::size_t dst_size,
                                    build_scratch& scratch,
                                    std::size_t page_size = 4096,
-                                   simd_mode mode = simd_mode::auto_select,
-                                   bitmap_layout layout = bitmap_layout::by_tile)
+                                   simd_mode mode = simd_mode::auto_select)
     {
         auto bytes = details::to_byte_range(range);
         return build_block(bytes.data(), bytes.size(), word_begin, word_count,
-                           dst, dst_size, scratch, page_size, mode, layout);
+                           dst, dst_size, scratch, page_size, mode);
     }
 
     // Builds `word_count` consecutive word blocks from a sliced input buffer starting at
@@ -1819,33 +1474,30 @@ struct bitmap_compiler
                                          std::size_t dst_size,
                                          build_scratch& scratch,
                                          std::size_t page_size = 4096,
-                                         simd_mode mode = simd_mode::auto_select,
-                                         bitmap_layout layout = bitmap_layout::by_tile)
+                                         simd_mode mode = simd_mode::auto_select)
     {
         return details::build_block_slice_impl(
             slice_data, slice_size, base_offset, word_count, dst, dst_size,
-            scratch, page_size, mode, layout);
+            scratch, page_size, mode);
     }
 };
 
 // Free-function shorthands
-inline bitmap_gram build_bitmap(const void* data,
+inline bitmap_gram build_bitmap(void* data,
                                 std::size_t size,
                                 std::size_t page_size = 4096,
-                                simd_mode mode = simd_mode::auto_select,
-                                bitmap_layout layout = bitmap_layout::by_tile)
+                                simd_mode mode = simd_mode::auto_select)
 {
-    return bitmap_compiler::build(data, size, page_size, mode, layout);
+    return bitmap_compiler::build(data, size, page_size, mode);
 }
 
 template <typename V>
     requires details::is_container_buffer_v<V>
 inline bitmap_gram build_bitmap(const V& range,
                                 std::size_t page_size = 4096,
-                                simd_mode mode = simd_mode::auto_select,
-                                bitmap_layout layout = bitmap_layout::by_tile)
+                                simd_mode mode = simd_mode::auto_select)
 {
-    return bitmap_compiler::build(range, page_size, mode, layout);
+    return bitmap_compiler::build(range, page_size, mode);
 }
 
 #endif // __HEX_BITMAP_BUILDER_H__

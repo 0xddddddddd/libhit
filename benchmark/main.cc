@@ -124,7 +124,7 @@ namespace
             return active_hit_pos;
         }
 
-        bitmap_gram_view prepare_bitmap(std::size_t buf_size, bitmap_layout layout)
+        bitmap_gram_view prepare_bitmap(std::size_t buf_size)
         {
             std::lock_guard<std::mutex> lock(mtx);
             if (active_size != buf_size) {
@@ -139,13 +139,11 @@ namespace
                 word_bitmap_size = 0;
             }
 
-            std::size_t& cached_size = (layout == bitmap_layout::by_tile) ? tile_bitmap_size : word_bitmap_size;
-            bitmap_gram& cached_bmp  = (layout == bitmap_layout::by_tile) ? tile_bitmap : word_bitmap;
-            if (cached_size != buf_size) {
-                bitmap_compiler::build(cached_bmp, buf.data(), buf_size, 4096, simd_mode::auto_select, layout);
-                cached_size = buf_size;
+            if (tile_bitmap_size != buf_size) {
+                bitmap_compiler::build(tile_bitmap, buf.data(), buf_size, 4096, simd_mode::auto_select);
+                tile_bitmap_size = buf_size;
             }
-            return bitmap_view(cached_bmp);
+            return bitmap_view(tile_bitmap);
         }
     };
 
@@ -273,7 +271,7 @@ namespace
     // -----------------------------
     // libhit bitmap index (hex_bitmap.hpp)
     // -----------------------------
-    template <typename Layout, simd_mode Mode, bool Exact>
+    template <simd_mode Mode, bool Exact>
     void BM_libhit_bitmap(benchmark::State& state)
     {
         if (!is_libhit_mode_supported(Mode)) {
@@ -282,13 +280,10 @@ namespace
         }
 
         const std::size_t buf_size = static_cast<std::size_t>(state.range(0)) * kMiB;
-        constexpr bitmap_layout layout = std::is_same_v<Layout, tile_layout>
-            ? bitmap_layout::by_tile
-            : bitmap_layout::by_word;
 
         auto& f = fixture();
         const std::size_t hit_pos = f.prepare(buf_size);
-        const bitmap_gram_view bmp = f.prepare_bitmap(buf_size, layout);
+        const bitmap_gram_view bmp = f.prepare_bitmap(buf_size);
         if (bitmap_empty(bmp)) {
             state.SkipWithError("bitmap: index build failed");
             return;
@@ -304,13 +299,13 @@ namespace
             return;
         }
 
-        if (search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode) != begin + hit_pos) {
+        if (search_bitmap(bmp, begin, end, pattern, 1, Mode) != begin + hit_pos) {
             state.SkipWithError("bitmap: wrong match result");
             return;
         }
 
         for (auto _ : state) {
-            const std::uint8_t* addr = search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode);
+            const std::uint8_t* addr = search_bitmap(bmp, begin, end, pattern, 1, Mode);
             benchmark::DoNotOptimize(addr);
         }
 
@@ -1153,10 +1148,8 @@ BENCHMARK_TEMPLATE(BM_yara_core, false)
     ->Name("wildcard/yara/ac")->Apply(apply_compare_args);
 #endif
 
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, false)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, simd_mode::auto_select, false)
     ->Name("wildcard/bitmap/tile")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, simd_mode::auto_select, false)
-    ->Name("wildcard/bitmap/word")->Apply(apply_compare_args);
 
 // =========================================================================
 // Exact bytes benchmarks (allows STL vectorized std::search fast path)
@@ -1187,10 +1180,8 @@ BENCHMARK_TEMPLATE(BM_yara_core, true)
     ->Name("exact/yara/ac")->Apply(apply_compare_args);
 #endif
 
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, tile_layout, simd_mode::auto_select, true)
+BENCHMARK_TEMPLATE(BM_libhit_bitmap, simd_mode::auto_select, true)
     ->Name("exact/bitmap/tile")->Apply(apply_compare_args);
-BENCHMARK_TEMPLATE(BM_libhit_bitmap, word_layout, simd_mode::auto_select, true)
-    ->Name("exact/bitmap/word")->Apply(apply_compare_args);
 
 int main(int argc, char** argv)
 {

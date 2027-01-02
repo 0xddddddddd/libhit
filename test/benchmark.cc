@@ -126,17 +126,13 @@ BENCHMARK_TEMPLATE(BM_ours, simd_mode::avx2)->Name("ours/avx2")->Unit(benchmark:
 BENCHMARK_TEMPLATE(BM_ours, simd_mode::neon)->Name("ours/neon")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 #endif
 
-template <typename Layout>
 static bitmap_gram_view bitmap_fixture()
 {
-    constexpr bitmap_layout layout = std::is_same_v<Layout, tile_layout>
-        ? bitmap_layout::by_tile
-        : bitmap_layout::by_word;
-    static bitmap_gram bmp = bitmap_compiler::build(fixture().buf, 4096, simd_mode::auto_select, layout);
+    static bitmap_gram bmp = bitmap_compiler::build(fixture().buf, 4096, simd_mode::auto_select);
     return bitmap_view(bmp);
 }
 
-template <typename Layout, simd_mode Mode>
+template <simd_mode Mode>
 static void BM_bitmap(benchmark::State& state)
 {
     if (!is_mode_supported(Mode)) {
@@ -145,7 +141,7 @@ static void BM_bitmap(benchmark::State& state)
     }
 
     auto& f = fixture();
-    const bitmap_gram_view bmp = bitmap_fixture<Layout>();
+    const bitmap_gram_view bmp = bitmap_fixture();
     if (bitmap_empty(bmp)) {
         state.SkipWithError("bitmap: index build failed");
         return;
@@ -160,20 +156,19 @@ static void BM_bitmap(benchmark::State& state)
         return;
     }
 
-    if (search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode) != begin + f.hit_pos) {
+    if (search_bitmap(bmp, begin, end, pattern, 1, Mode) != begin + f.hit_pos) {
         state.SkipWithError("bitmap: wrong result");
         return;
     }
 
     for (auto _ : state) {
-        auto* addr = search_bitmap<Layout>(bmp, begin, end, pattern, 1, Mode);
+        auto* addr = search_bitmap(bmp, begin, end, pattern, 1, Mode);
         benchmark::DoNotOptimize(addr);
     }
     state.SetBytesProcessed(static_cast<std::int64_t>(state.iterations()) * kBufSize);
 }
 
-BENCHMARK_TEMPLATE(BM_bitmap, tile_layout, simd_mode::auto_select)->Name("bitmap/tile")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
-BENCHMARK_TEMPLATE(BM_bitmap, word_layout, simd_mode::auto_select)->Name("bitmap/word")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
+BENCHMARK_TEMPLATE(BM_bitmap, simd_mode::auto_select)->Name("bitmap/tile")->Unit(benchmark::kMillisecond)->UseRealTime()->Threads(1)->Threads(4);
 
 namespace
 {

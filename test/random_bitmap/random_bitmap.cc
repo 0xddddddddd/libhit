@@ -114,7 +114,6 @@ namespace
             std::chrono::duration_cast<std::chrono::nanoseconds>(t1 - t0).count());
     }
 
-    template <typename Layout>
     bool verify_layout(std::size_t idx,
                        const char* label,
                        const bitmap_gram_view& view,
@@ -130,10 +129,10 @@ namespace
     {
         void* result = nullptr;
         const auto t0 = std::chrono::steady_clock::now();
-        const bool failed = search_bitmap<Layout>(view, buf, pattern,
-                                                  1, 0, 0, match_address, result,
-                                                  details::filter_default{},
-                                                  simd_mode::auto_select);
+        const bool failed = search_bitmap(view, buf, pattern,
+                                          1, 0, 0, match_address, result,
+                                          details::filter_default{},
+                                          simd_mode::auto_select);
         const auto t1 = std::chrono::steady_clock::now();
 
         const std::uint64_t dt = elapsed_ns(t0, t1);
@@ -179,18 +178,15 @@ int main(int argc, char** argv)
     std::vector<std::uint8_t> buf;
     std::string pattern;
     bitmap_gram tile_idx{};
-    bitmap_gram word_idx{};
 
     std::size_t ok = 0;
     std::size_t fail_build = 0;
     std::size_t fail_ref = 0;
     std::size_t fail_tile_search = 0, fail_tile_offset = 0;
-    std::size_t fail_word_search = 0, fail_word_offset = 0;
 
     std::uint64_t bytes_total = 0;
-    std::uint64_t build_tile_ns = 0, build_word_ns = 0;
+    std::uint64_t build_tile_ns = 0;
     std::uint64_t tile_total_ns = 0, tile_min_ns = UINT64_MAX, tile_max_ns = 0;
-    std::uint64_t word_total_ns = 0, word_min_ns = UINT64_MAX, word_max_ns = 0;
 
     for (std::size_t i = 0; i < total; ++i) {
         const std::size_t page_size = kPageSizes[random_range(gen, 0, kPageSizes.size() - 1)];
@@ -233,22 +229,15 @@ int main(int argc, char** argv)
         const std::size_t expected_off = static_cast<std::size_t>(
             static_cast<const std::uint8_t*>(ref_ptr) - buf.data());
 
-        // Build tile_layout and word_layout indexes (reusing buffers across runs).
+        // Build tile index (reusing buffer across runs).
         const auto bt0 = std::chrono::steady_clock::now();
         const bool tile_built = bitmap_compiler::build(
-            tile_idx, buf, page_size, simd_mode::auto_select, bitmap_layout::by_tile);
+            tile_idx, buf, page_size, simd_mode::auto_select);
         const auto bt1 = std::chrono::steady_clock::now();
         build_tile_ns += elapsed_ns(bt0, bt1);
 
-        const auto bw0 = std::chrono::steady_clock::now();
-        const bool word_built = bitmap_compiler::build(
-            word_idx, buf, page_size, simd_mode::auto_select, bitmap_layout::by_word);
-        const auto bw1 = std::chrono::steady_clock::now();
-        build_word_ns += elapsed_ns(bw0, bw1);
-
         const bitmap_gram_view tile_view = bitmap_view(tile_idx);
-        const bitmap_gram_view word_view = bitmap_view(word_idx);
-        if (!tile_built || !word_built || bitmap_empty(tile_view) || bitmap_empty(word_view)) {
+        if (!tile_built || bitmap_empty(tile_view)) {
             std::printf("[%4zu] FAIL(build) : page=%-5zu size=%-7zu\n",
                         i, page_size, buf_size);
             ++fail_build;
@@ -257,23 +246,17 @@ int main(int argc, char** argv)
 
         bytes_total += buf_size;
 
-        const bool tile_ok = verify_layout<tile_layout>(
+        const bool tile_ok = verify_layout(
             i, "tile", tile_view, buf, pattern, page_size, expected_off,
             tile_total_ns, tile_min_ns, tile_max_ns,
             fail_tile_search, fail_tile_offset);
 
-        const bool word_ok = verify_layout<word_layout>(
-            i, "word", word_view, buf, pattern, page_size, expected_off,
-            word_total_ns, word_min_ns, word_max_ns,
-            fail_word_search, fail_word_offset);
-
-        if (tile_ok && word_ok)
+        if (tile_ok)
             ++ok;
     }
 
     const std::size_t fail = fail_ref + fail_build +
-                             fail_tile_search + fail_tile_offset +
-                             fail_word_search + fail_word_offset;
+                             fail_tile_search + fail_tile_offset;
     const std::size_t failed_cases = total - ok;
     const double ok_rate = total ? ok * 100.0 / total : 0.0;
     const double fail_rate = total ? failed_cases * 100.0 / total : 0.0;
@@ -293,7 +276,6 @@ int main(int argc, char** argv)
     print_row("", std::format("  - ref search   : {}", fail_ref));
     print_row("", std::format("  - build error  : {}", fail_build));
     print_row("", std::format("  - tile search  : {}  (offset: {})", fail_tile_search, fail_tile_offset));
-    print_row("", std::format("  - word search  : {}  (offset: {})", fail_word_search, fail_word_offset));
 
     if (total && bytes_total > 0) {
         const double mib = bytes_total / (1024.0 * 1024.0);
@@ -301,7 +283,6 @@ int main(int argc, char** argv)
         print_rule('+', '-', '+', '+');
         std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Build", "ns", "us", "ms", "s");
         print_time("tile total", build_tile_ns);
-        print_time("word total", build_word_ns);
 
         print_rule('+', '-', '+', '+');
         std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Tile Query", "ns", "us", "ms", "s");
@@ -310,20 +291,10 @@ int main(int argc, char** argv)
         print_time("min", tile_min_ns == UINT64_MAX ? 0 : tile_min_ns);
         print_time("max", tile_max_ns);
 
-        print_rule('+', '-', '+', '+');
-        std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Word Query", "ns", "us", "ms", "s");
-        print_time("total", word_total_ns);
-        print_time("avg", word_total_ns / total);
-        print_time("min", word_min_ns == UINT64_MAX ? 0 : word_min_ns);
-        print_time("max", word_max_ns);
-
         const double tile_sec = tile_total_ns / 1e9;
-        const double word_sec = word_total_ns / 1e9;
         print_rule('+', '-', '+', '+');
         print_row("Throughput", std::format("tile: {:.2f} MiB in {:.3f} s ({:.2f} MiB/s)",
                                             mib, tile_sec, tile_sec > 0 ? mib / tile_sec : 0.0));
-        print_row("", std::format("word: {:.2f} MiB in {:.3f} s ({:.2f} MiB/s)",
-                                  mib, word_sec, word_sec > 0 ? mib / word_sec : 0.0));
     }
 
     print_rule('+', '-', '+', '+');

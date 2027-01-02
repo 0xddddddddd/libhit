@@ -26,6 +26,7 @@
  * an RVA.
  */
 
+#include <algorithm>
 #include <bit>
 #include <climits>
 #include <cstddef>
@@ -34,8 +35,9 @@
 #include <limits>
 #include <tuple>
 #include <type_traits>
+#include <vector>
 
-namespace details::pe
+namespace details
 {
     static_assert(CHAR_BIT == 8, "PE/COFF requires 8-bit bytes");
     static_assert(sizeof(std::size_t) >= sizeof(std::uint32_t),
@@ -129,7 +131,7 @@ namespace details::pe
 
     // COFF file header (IMAGE_FILE_HEADER, 20 bytes) immediately following the
     // 4-byte PE signature.
-    struct file_header
+    struct coff_file_header
     {
         std::uint16_t machine;                        // Target CPU architecture (IMAGE_FILE_MACHINE_*, e.g., x86/x64/ARM64)
         std::uint16_t number_of_sections;             // Number of entries in the section table
@@ -145,18 +147,18 @@ namespace details::pe
         }
     };
 
-    static_assert(std::is_standard_layout_v<file_header>&& std::is_trivially_copyable_v<file_header>,
-                  "file_header must be standard-layout and trivially copyable");
-    static_assert(sizeof(file_header) == 20, "file_header must be 20 bytes");
-    static_assert(offsetof(file_header, number_of_sections) == 0x02, "unexpected number_of_sections offset");
-    static_assert(offsetof(file_header, size_of_optional_header) == 0x10, "unexpected size_of_optional_header offset");
+    static_assert(std::is_standard_layout_v<coff_file_header>&& std::is_trivially_copyable_v<coff_file_header>,
+                  "coff_file_header must be standard-layout and trivially copyable");
+    static_assert(sizeof(coff_file_header) == 20, "coff_file_header must be 20 bytes");
+    static_assert(offsetof(coff_file_header, number_of_sections) == 0x02, "unexpected number_of_sections offset");
+    static_assert(offsetof(coff_file_header, size_of_optional_header) == 0x10, "unexpected size_of_optional_header offset");
 
     // Common prefix of IMAGE_NT_HEADERS32 / IMAGE_NT_HEADERS64 (24 bytes),
     // located at file offset dos_header::e_lfanew.
     struct nt_headers_prefix
     {
-        std::uint32_t signature;        // PE signature; must be pe_signature ("PE\0\0")
-        file_header   file_hdr;         // COFF file header
+        std::uint32_t    signature;        // PE signature; must be pe_signature ("PE\0\0")
+        coff_file_header file_hdr;         // COFF file header
 
         constexpr auto fields() noexcept
         {
@@ -308,13 +310,13 @@ namespace details::pe
     inline bool read_struct(std::uint8_t* base,
                             std::size_t size,
                             std::size_t offset,
-                            T& out) noexcept
+                            T& ref_out) noexcept
     {
         static_assert(std::is_trivially_copyable_v<T>);
         if (offset > size || size - offset < sizeof(T))
             return false;
 
-        std::memcpy(&out, base + offset, sizeof(T)), decode_endian(out);
+        std::memcpy(&ref_out, base + offset, sizeof(T)), decode_endian(ref_out);
 
         return true;
     }
@@ -325,7 +327,7 @@ namespace details::pe
                                   std::size_t size,
                                   std::size_t opt_off,
                                   std::size_t opt_size,
-                                  std::uint32_t& out_headers_size) noexcept
+                                  std::uint32_t& ref_headers_size) noexcept
     {
         if (opt_size < sizeof(optional_header_prefix<T>))
             return false;
@@ -335,7 +337,7 @@ namespace details::pe
             if (!read_struct(base, size, opt_off, opt))
                 return false;
 
-            out_headers_size = opt.size_of_headers;
+            ref_headers_size = opt.size_of_headers;
         }
 
         return true;
@@ -343,20 +345,20 @@ namespace details::pe
 }
 
 // Converts a file offset (FOA) inside a raw on-disk PE32/PE32+ buffer into a
-// relative virtual address (RVA). Returns true and writes `rva` on success;
+// relative virtual address (RVA). Returns true and writes `ref_rva` on success;
 // returns false if the headers are invalid/truncated or `foa` lies in an
 // unmapped region (e.g., alignment padding, inter-section gap, or file overlay).
 inline bool pe_foa_to_rva(std::uint8_t* base,
                           std::size_t size,
                           std::uint64_t foa,
-                          std::uint32_t& rva) noexcept
+                          std::uint32_t& ref_rva) noexcept
 {
     if (!base || foa >= size)
         return false;
 
-    details::pe::dos_header dos{};
+    details::dos_header dos{};
     if (!read_struct(base, size, 0, dos) ||
-        dos.e_magic != details::pe::dos_magic ||
+        dos.e_magic != details::dos_magic ||
         dos.e_lfanew < 0)
     {
         return false;
@@ -364,29 +366,29 @@ inline bool pe_foa_to_rva(std::uint8_t* base,
 
     std::size_t pe_off = static_cast<std::size_t>(dos.e_lfanew);
 
-    details::pe::nt_headers_prefix nt{};
-    if (!read_struct(base, size, pe_off, nt) || nt.signature != details::pe::pe_signature)
+    details::nt_headers_prefix nt{};
+    if (!read_struct(base, size, pe_off, nt) || nt.signature != details::pe_signature)
         return false;
 
-    std::size_t opt_off = pe_off + sizeof(nt);
+    std::size_t opt_off = pe_off + sizeof(details::nt_headers_prefix);
     std::size_t opt_size = nt.file_hdr.size_of_optional_header;
     if (opt_off > size || size - opt_off < opt_size || opt_size < sizeof(std::uint16_t))
         return false;
 
     std::uint16_t magic = 0;
-    if (!details::pe::read_struct(base, size, opt_off, magic))
+    if (!details::read_struct(base, size, opt_off, magic))
         return false;
 
     std::uint32_t headers_size = 0;
 
     switch (magic)
     {
-        case details::pe::pe_traits<details::pe::pe32_tag>::magic:
-            if (!details::pe::read_headers_size<details::pe::pe32_tag>(base, size, opt_off, opt_size, headers_size))
+        case details::pe_traits<details::pe32_tag>::magic:
+            if (!details::read_headers_size<details::pe32_tag>(base, size, opt_off, opt_size, headers_size))
                 return false;
             break;
-        case details::pe::pe_traits<details::pe::pe32_plus_tag>::magic:
-            if (!details::pe::read_headers_size<details::pe::pe32_plus_tag>(base, size, opt_off, opt_size, headers_size))
+        case details::pe_traits<details::pe32_plus_tag>::magic:
+            if (!details::read_headers_size<details::pe32_plus_tag>(base, size, opt_off, opt_size, headers_size))
                 return false;
             break;
         default:
@@ -395,20 +397,20 @@ inline bool pe_foa_to_rva(std::uint8_t* base,
 
     // Bytes inside the PE headers map 1:1 into memory (RVA == FOA).
     if (foa < headers_size) {
-        rva = static_cast<std::uint32_t>(foa);
+        ref_rva = static_cast<std::uint32_t>(foa);
         return true;
     }
 
     std::size_t sec_off = opt_off + opt_size;
     std::size_t sec_count = nt.file_hdr.number_of_sections;
-    if (sec_off > size || (size - sec_off) / sizeof(details::pe::section_header) < sec_count)
+    if (sec_off > size || (size - sec_off) / sizeof(details::section_header) < sec_count)
         return false;
 
     for (std::size_t i = 0; i < sec_count; ++i)
     {
-        details::pe::section_header sec{};
+        details::section_header sec{};
         {
-            if (!details::pe::read_struct(base, size, sec_off + i * sizeof(details::pe::section_header), sec))
+            if (!details::read_struct(base, size, sec_off + i * sizeof(details::section_header), sec))
                 return false;
 
             // Skip unbacked sections (e.g., .bss) and offsets before this section.
@@ -419,15 +421,122 @@ inline bool pe_foa_to_rva(std::uint8_t* base,
             std::uint64_t delta = foa - sec.pointer_to_raw_data;
             if (delta < sec.size_of_raw_data &&
                 (sec.virtual_size == 0 || delta < sec.virtual_size) &&
-                delta <= (std::numeric_limits<std::uint32_t>::max)() - sec.virtual_address)
+                delta <= std::numeric_limits<std::uint32_t>::max() - sec.virtual_address)
             {
-                rva = sec.virtual_address + static_cast<std::uint32_t>(delta);
+                ref_rva = sec.virtual_address + static_cast<std::uint32_t>(delta);
                 return true;
             }
         }
     }
 
     return false;
+}
+
+// Extracts PE32/PE32+ header and section FOA->RVA intervals into `ref_out` so
+// lookups can run later without keeping the original PE file mapped.
+// `Entry` must expose `data_offset`, `rva_offset`, `data_size`, and `fields()`
+// (e.g., `details::block_header` from hex_bitmap.hpp).
+// Entries are stored in little-endian byte order for direct .hit persistence.
+template <typename E>
+inline bool pe_build_section_map(std::uint8_t* base,
+                                 std::size_t size,
+                                 std::vector<E>& ref_out)
+{
+    if (!base || size == 0)
+        return false;
+
+    details::dos_header dos{};
+    if (!details::read_struct(base, size, 0, dos) ||
+        dos.e_magic != details::dos_magic ||
+        dos.e_lfanew < 0)
+    {
+        return false;
+    }
+
+    std::size_t pe_off = static_cast<std::size_t>(dos.e_lfanew);
+
+    details::nt_headers_prefix nt{};
+    if (!details::read_struct(base, size, pe_off, nt) ||
+        nt.signature != details::pe_signature)
+    {
+        return false;
+    }
+
+    std::size_t opt_off = pe_off + sizeof(details::nt_headers_prefix);
+    std::size_t opt_size = nt.file_hdr.size_of_optional_header;
+    if (opt_off > size || size - opt_off < opt_size || opt_size < sizeof(std::uint16_t))
+        return false;
+
+    std::uint16_t magic = 0;
+    if (!details::read_struct(base, size, opt_off, magic))
+        return false;
+
+    std::uint32_t headers_size = 0;
+    switch (magic)
+    {
+        case details::pe_traits<details::pe32_tag>::magic:
+            if (!details::read_headers_size<details::pe32_tag>(base, size, opt_off, opt_size, headers_size))
+                return false;
+            break;
+        case details::pe_traits<details::pe32_plus_tag>::magic:
+            if (!details::read_headers_size<details::pe32_plus_tag>(base, size, opt_off, opt_size, headers_size))
+                return false;
+            break;
+        default:
+            return false;
+    }
+
+    std::size_t sec_off = opt_off + opt_size;
+    std::size_t sec_count = nt.file_hdr.number_of_sections;
+    if (sec_off > size || (size - sec_off) / sizeof(details::section_header) < sec_count)
+        return false;
+
+    std::vector<E> entries;
+
+    if (headers_size > 0) {
+        E hdr_entry{};
+        hdr_entry.data_offset = 0;
+        hdr_entry.rva_offset = 0;
+        hdr_entry.data_size = static_cast<std::uint32_t>(std::min<std::size_t>(headers_size, size));
+        entries.push_back(hdr_entry);
+    }
+
+    for (std::size_t i = 0; i < sec_count; ++i)
+    {
+        details::section_header sec{};
+        if (!details::read_struct(base, size, sec_off + i * sizeof(details::section_header), sec))
+            return false;
+
+        if (sec.size_of_raw_data == 0 || sec.pointer_to_raw_data == 0)
+            continue;
+
+        std::uint32_t mapped_len = sec.virtual_size != 0
+            ? std::min(sec.size_of_raw_data, sec.virtual_size)
+            : sec.size_of_raw_data;
+        if (mapped_len == 0)
+            continue;
+
+        E sec_entry{};
+        sec_entry.data_offset = sec.pointer_to_raw_data;
+        sec_entry.rva_offset = sec.virtual_address;
+        sec_entry.data_size = mapped_len;
+        entries.push_back(sec_entry);
+    }
+
+    if (entries.empty())
+        return false;
+
+    std::sort(entries.begin(), entries.end(), [] (const E& a, const E& b)
+    {
+        return a.data_offset < b.data_offset;
+    });
+
+    for (const E& entry : entries) {
+        details::decode_endian(entry);
+        ref_out.push_back(entry);
+    }
+
+    return true;
 }
 
 #endif /* __HEX_PE_H__ */

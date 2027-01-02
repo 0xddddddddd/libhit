@@ -36,16 +36,6 @@ inline bool bitmap_is_tile_major(const bitmap_gram_view& bitmap) noexcept
     return (bitmap.flags & details::flag_tile_major) != 0u;
 }
 
-inline bool bitmap_is_word_major(const bitmap_gram_view& bitmap) noexcept
-{
-    return (bitmap.flags & details::flag_word_major) != 0u;
-}
-
-inline bitmap_layout bitmap_layout_of(const bitmap_gram_view& bitmap) noexcept
-{
-    return bitmap_is_tile_major(bitmap) ? bitmap_layout::by_tile : bitmap_layout::by_word;
-}
-
 inline const std::uint8_t* bitmap_raw_data(const bitmap_gram_view& bitmap) noexcept
 {
     return bitmap.raw_base;

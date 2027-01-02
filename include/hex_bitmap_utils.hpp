@@ -19,7 +19,7 @@
 #include <memory>
 #include <utility>
 
-#include "hex_bitmap.hpp"
+#include <hex_bitmap.hpp>
 
 inline bool bitmap_empty(const bitmap_gram_view& bitmap) noexcept
 {

@@ -31,7 +31,7 @@
 #include <new>
 #include <type_traits>
 
-#include "hex_bitmap_builder.hpp"
+#include <hex_bitmap_builder.hpp>
 
 namespace details
 {

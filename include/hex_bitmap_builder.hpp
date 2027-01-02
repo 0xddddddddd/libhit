@@ -123,6 +123,15 @@
 
 #include "hex_bitmap_utils.hpp"
 
+#ifdef _WIN32
+#   ifndef WIN32_LEAN_AND_MEAN
+#       define WIN32_LEAN_AND_MEAN
+#   endif
+#   ifndef NOMINMAX
+#       define NOMINMAX
+#   endif
+#endif
+
 struct bitmap_buffer
 {
     std::unique_ptr<std::uint8_t[]> data;     // Owned raw buffer holding the serialized index.
@@ -178,7 +187,7 @@ namespace details
         std::size_t num_pages = static_cast<std::size_t>(HEXBITMAP_SIZE_TO_PAGES(size, pshift));
         std::size_t num_chunks = HEXBITMAP_PAGES_TO_CHUNKS(num_pages);
 
-        if (num_chunks == 0 || num_chunks > (std::numeric_limits<std::uint32_t>::max)())
+        if (num_chunks == 0 || num_chunks > std::numeric_limits<std::uint32_t>::max())
             return false;
 
         ctx =
@@ -235,7 +244,7 @@ namespace details
         std::size_t num_pages = static_cast<std::size_t>(HEXBITMAP_SIZE_TO_PAGES(data_size, pshift));
         std::size_t num_chunks = HEXBITMAP_PAGES_TO_CHUNKS(num_pages);
 
-        if (num_chunks == 0 || num_chunks > (std::numeric_limits<std::uint32_t>::max)())
+        if (num_chunks == 0 || num_chunks > std::numeric_limits<std::uint32_t>::max())
             return 0;
 
         build_input ctx
@@ -1063,7 +1072,7 @@ namespace details
                                                   std::size_t reuse_cap = 0)
     {
         std::uint64_t req_u64 = required_bytes_u64(size, page_size);
-        if (!data || req_u64 == 0 || req_u64 > (std::numeric_limits<std::size_t>::max)())
+        if (!data || req_u64 == 0 || req_u64 > std::numeric_limits<std::size_t>::max())
             return {};
 
         try
@@ -1072,7 +1081,7 @@ namespace details
             try_pe_block_headers(data, size, page_size, block_headers);
 
             std::uint64_t extra_u64 = static_cast<std::uint64_t>(block_headers.size()) * sizeof(block_header);
-            if (extra_u64 > (std::numeric_limits<std::size_t>::max)() - req_u64)
+            if (extra_u64 > std::numeric_limits<std::size_t>::max() - req_u64)
                 return {};
 
             std::size_t base_req = static_cast<std::size_t>(req_u64);
@@ -1239,7 +1248,7 @@ namespace details
 
         std::size_t num_pages = static_cast<std::size_t>(HEXBITMAP_SIZE_TO_PAGES(slice_size, pshift));
         std::size_t num_chunks = HEXBITMAP_PAGES_TO_CHUNKS(num_pages);
-        if (num_chunks == 0 || num_chunks > (std::numeric_limits<std::uint32_t>::max)())
+        if (num_chunks == 0 || num_chunks > std::numeric_limits<std::uint32_t>::max())
             return 0;
 
         build_input ctx

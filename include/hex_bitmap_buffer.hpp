@@ -114,7 +114,6 @@ public:
         lhs.swap(rhs);
     }
 
-    // Readable region (STL container interface)
     pointer data() noexcept
     {
         assert(aligned_offset + reader_index <= storage.size());
@@ -157,7 +156,6 @@ public:
         return std::string_view(data(), size());
     }
 
-    // Writable & prependable region
     pointer write_data() noexcept
     {
         assert(aligned_offset + writer_index <= storage.size());
@@ -203,7 +201,6 @@ public:
         assert(reader_index <= writer_index);
     }
 
-    // Consuming & clearing
     void clear() noexcept
     {
         size_type reset_index = std::min(cheap_prepend, capacity_end);
@@ -242,7 +239,6 @@ public:
         return result;
     }
 
-    // Appending & prepending raw bytes
     void append(std::string_view text)
     {
         append(text.data(), text.size());

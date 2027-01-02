@@ -101,8 +101,8 @@
 #include <utility>
 #include <vector>
 
-#include "hex_match.hpp"
-#include "hex_pe.hpp"
+#include <hex_match.hpp>
+#include <hex_pe.hpp>
 
 // Packs (major, minor, patch) into a 32-bit integer: 8-bit major | 8-bit minor | 16-bit patch.
 // Example: HEXBITMAP_MAKE_VERSION(1, 1, 1) == 0x01010001u (readable directly in hex).
@@ -308,8 +308,7 @@ namespace details
             }
 
             // Exact interval hit: reject results that overflow 32-bit RVA space.
-            // Parentheses prevent expansion when <windows.h> defines a `max` macro.
-            constexpr std::uint32_t max_u32 = (std::numeric_limits<std::uint32_t>::max)();
+            constexpr std::uint32_t max_u32 = std::numeric_limits<std::uint32_t>::max();
             if (entry.rva_offset > max_u32 || delta > max_u32 - entry.rva_offset)
                 return false;
 
@@ -1549,7 +1548,7 @@ inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
         return false;
 
     std::uint64_t va_base = details::address_cast<std::uint64_t>(runtime_base);
-    if (rva > (std::numeric_limits<std::uint64_t>::max)() - va_base)
+    if (rva > std::numeric_limits<std::uint64_t>::max() - va_base)
         return false;
 
     ref_va = va_base + rva;

@@ -79,6 +79,15 @@
 #include <hex_bitmap_buffer.hpp>
 #include <hex_bitmap_builder.hpp>
 
+#ifdef _WIN32
+#   ifndef WIN32_LEAN_AND_MEAN
+#       define WIN32_LEAN_AND_MEAN
+#   endif
+#   ifndef NOMINMAX
+#       define NOMINMAX
+#   endif
+#endif
+
 enum class direct_open_mode
 {
     create_write,
@@ -1069,7 +1078,7 @@ namespace details
         std::error_code ec;
         std::uint64_t file_size = std::filesystem::file_size(target_path, ec);
 
-        if (ec || file_size < 2 || file_size >(std::numeric_limits<std::size_t>::max)())
+        if (ec || file_size < 2 || file_size > std::numeric_limits<std::size_t>::max())
             co_return true;
 
         std::size_t run_threads = resolve_run_threads(threads);
@@ -1120,7 +1129,7 @@ namespace details
             {
                 std::error_code ec;
                 std::uint64_t file_size = std::filesystem::file_size(target_path, ec);
-                if (ec || file_size < 2 || file_size >(std::numeric_limits<std::size_t>::max)())
+                if (ec || file_size < 2 || file_size > std::numeric_limits<std::size_t>::max())
                     return true;
 
                 std::size_t input_size = static_cast<std::size_t>(file_size);

@@ -115,7 +115,7 @@ int main()
         sink = reinterpret_cast<std::uintptr_t>(run_query(view, data_begin, data_end, compiled_pattern));
 
     std::uint64_t warm_total_ns = 0;
-    std::uint64_t warm_min_ns = (std::numeric_limits<std::uint64_t>::max)();
+    std::uint64_t warm_min_ns = std::numeric_limits<std::uint64_t>::max();
     std::uint64_t warm_max_ns = 0;
     std::size_t warm_pass = 0;
 
@@ -169,7 +169,7 @@ int main()
     std::printf("| %-13s | %12s | %11s | %9s | %10s |\n", "Warm Query", "ns", "us", "ms", "s");
     print_time("total", warm_total_ns);
     print_time("avg", warm_avg_ns);
-    print_time("min", warm_min_ns == (std::numeric_limits<std::uint64_t>::max)() ? 0 : warm_min_ns);
+    print_time("min", warm_min_ns == std::numeric_limits<std::uint64_t>::max() ? 0 : warm_min_ns);
     print_time("max", warm_max_ns);
 
     print_rule('+', '-', '+', '+');

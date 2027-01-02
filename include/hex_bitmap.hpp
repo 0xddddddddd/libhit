@@ -73,6 +73,7 @@
 #include <vector>
 
 #include "hex_match.hpp"
+#include "hex_pe.hpp"
 
 // Packs (major, minor, patch) into a 32-bit integer: 8-bit major | 8-bit minor | 16-bit patch.
 // Example: HEXBITMAP_MAKE_VERSION(1, 1, 1) == 0x01010001u (readable directly in hex).
@@ -266,7 +267,8 @@ namespace details
 
     inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
                                          std::uint64_t linear_offset,
-                                         word_block_location& out) noexcept
+                                         word_block_location& out,
+                                         word_layout) noexcept
     {
         if (view.page_shift < details::min_page_shift ||
             view.page_shift > details::max_page_shift ||
@@ -296,6 +298,91 @@ namespace details
         out.file_offset = bh->data_offset + in_block_u64;
         out.header = bh;
 
+        return true;
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t linear_offset,
+                                         word_block_location& out,
+                                         tile_layout) noexcept
+    {
+        if (!view.raw_base || !view.words ||
+            (view.flags & flag_tile_major) == 0u ||
+            view.page_shift < details::min_page_shift ||
+            view.page_shift > details::max_page_shift ||
+            linear_offset >= view.data_size)
+            return false;
+
+        std::uint64_t page_index = linear_offset >> view.page_shift;
+        std::uint64_t word_idx = page_index / details::pages_per_word;
+
+        if (word_idx >= view.total_words)
+            return false;
+
+        std::uint64_t block_bytes = static_cast<std::uint64_t>(HEXBITMAP_WORD_BYTES(view.page_shift));
+        std::uint64_t in_block_u64 = linear_offset & (block_bytes - 1ULL);
+
+        out.word_index = static_cast<std::size_t>(word_idx);
+        out.page_in_word = static_cast<std::size_t>(page_index % details::pages_per_word);
+        out.block_offset = static_cast<std::size_t>(in_block_u64);
+        out.file_offset = linear_offset;
+        out.header = nullptr;
+
+        return true;
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t offset,
+                                         word_block_location& out) noexcept
+    {
+        if (view.flags & flag_word_major)
+            return bitmap_locate_word_block(view, offset, out, word_layout{});
+        if (view.flags & flag_tile_major)
+            return bitmap_locate_word_block(view, offset, out, tile_layout{});
+        return false;
+    }
+
+    // Converts a hit offset inside a raw on-disk PE32/PE32+ buffer into an RVA
+    // relative to the module's image base. Resolves the file offset (FOA) via
+    // bitmap_locate_word_block (supporting both by_word and by_tile layouts)
+    // and maps it through the PE section table using pe_foa_to_rva.
+    // Returns true and writes `out_rva` on success; leaves `out_rva` unchanged
+    // if the buffer/headers are invalid or the offset lies in an unmapped region.
+    inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                      std::uint8_t* base,
+                                      std::size_t size,
+                                      std::uint64_t offset,
+                                      std::uint32_t& out_rva) noexcept
+    {
+        if (!base || offset >= size)
+            return false;
+
+        word_block_location loc{};
+        if (!bitmap_locate_word_block(view, offset, loc))
+            return false;
+
+        return pe_foa_to_rva(base, size, loc.file_offset, out_rva);
+    }
+
+    // Converts a hit offset inside a raw on-disk PE32/PE32+ buffer into a
+    // runtime virtual address (`runtime_base + rva`).
+    // Returns true and writes `va` on success; leaves `va` unchanged if the
+    // RVA lookup fails or the 64-bit addition would overflow.
+    inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                     std::uint8_t* base,
+                                     std::size_t size,
+                                     std::uint64_t linear_offset,
+                                     std::uint64_t runtime_base,
+                                     std::uint64_t& va) noexcept
+    {
+        std::uint32_t rva = 0;
+        if (!bitmap_locate_rip_rva(view, base, size, linear_offset, rva))
+            return false;
+
+        if (rva > std::numeric_limits<std::uint64_t>::max() - runtime_base)
+            return false;
+
+        va = runtime_base + rva;
         return true;
     }
 
@@ -1365,32 +1452,100 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
                             keyword, spec, index, mode);
 }
 
+// Resolves a match address `hit_addr` within a raw on-disk PE32/PE32+ buffer
+// `[file_base, file_base + file_size)` to its RVA (relative to the image base).
+// Supports both by_word and by_tile index views. Returns false (leaving
+// `out_rva` unchanged) if `file_base` is null, `hit_addr < file_base`, the
+// offset is out of range/unmapped, or the PE headers are invalid.
 template <typename T, typename U>
     requires (details::is_addr_v<T>&& details::is_addr_v<U>)
-inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
-                                     T scan_start,
-                                     U hit_addr,
-                                     details::word_block_location& out) noexcept
+inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                  T file_base,
+                                  std::size_t file_size,
+                                  U hit_addr,
+                                  std::uint32_t& out_rva) noexcept
 {
-    auto base = reinterpret_cast<std::uintptr_t>(details::to_byte_ptr(scan_start));
-    auto pos = reinterpret_cast<std::uintptr_t>(details::to_byte_ptr(hit_addr));
+    std::uint8_t* base_ptr = details::to_byte_ptr(file_base);
+    std::uintptr_t base = details::address_cast<std::uintptr_t>(base_ptr);
+    std::uintptr_t pos = details::address_cast<std::uintptr_t>(hit_addr);
 
-    if (pos < base) {
+    if (!base_ptr || pos < base) {
         return false;
     }
 
-    return bitmap_locate_word_block(view, static_cast<std::uint64_t>(pos - base), out);
+    return details::bitmap_locate_rip_rva(view,
+                                          base_ptr,
+                                          file_size,
+                                          static_cast<std::uint64_t>(pos - base),
+                                          out_rva);
 }
 
+// Container convenience overload of bitmap_locate_rip_rva.
+// Derives `file_base` and `file_size` from the contiguous byte buffer `range`
+// and converts `hit_addr` into an RVA. Leaves `out_rva` unchanged on failure.
 template <typename V, typename U>
     requires (details::is_container_buffer_v<V> && !std::is_array_v<std::remove_cvref_t<V>>&& details::is_addr_v<U>)
-inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
-                                     const V& range,
-                                     U hit_addr,
-                                     details::word_block_location& out) noexcept
+inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                  const V& range,
+                                  U hit_addr,
+                                  std::uint32_t& out_rva) noexcept
 {
     auto bytes = details::to_byte_range(range);
-    return bitmap_locate_word_block(view, bytes.data(), hit_addr, out);
+    return bitmap_locate_rip_rva(view,
+                                 bytes.data(),
+                                 bytes.size(),
+                                 hit_addr,
+                                 out_rva);
+}
+
+// Resolves a match address `hit_addr` within a raw on-disk PE32/PE32+ buffer
+// `[file_base, file_base + file_size)` to its runtime virtual address
+// (`runtime_base + rva`). `runtime_base` is the module's loaded base address
+// in the target process (pointer or integer; full 64-bit integer values are
+// preserved on 32-bit builds). Leaves `out_va` unchanged on failure or overflow.
+template <typename T, typename U, typename B>
+    requires (details::is_addr_v<T>&& details::is_addr_v<U>&& details::is_addr_v<B>)
+inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                 T file_base,
+                                 std::size_t file_size,
+                                 U hit_addr,
+                                 B runtime_base,
+                                 std::uint64_t& out_va) noexcept
+{
+    std::uint8_t* base_ptr = details::to_byte_ptr(file_base);
+    std::uintptr_t base = details::address_cast<std::uintptr_t>(base_ptr);
+    std::uintptr_t pos = details::address_cast<std::uintptr_t>(hit_addr);
+
+    if (!base_ptr || pos < base)
+        return false;
+
+    return details::bitmap_locate_rip_va(view,
+                                         base_ptr,
+                                         file_size,
+                                         static_cast<std::uint64_t>(pos - base),
+                                         details::address_cast<std::uint64_t>(runtime_base),
+                                         out_va);
+}
+
+// Container convenience overload of bitmap_locate_rip_va.
+// Derives `file_base` and `file_size` from the contiguous byte buffer `range`
+// and returns the runtime virtual address (`runtime_base + rva`) in `out_va`.
+// Leaves `out_va` unchanged on failure or overflow.
+template <typename V, typename U, typename B>
+    requires (details::is_container_buffer_v<V> && !std::is_array_v<std::remove_cvref_t<V>>&& details::is_addr_v<U>&& details::is_addr_v<B>)
+inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                 const V& range,
+                                 U hit_addr,
+                                 B runtime_base,
+                                 std::uint64_t& out_va) noexcept
+{
+    auto bytes = details::to_byte_range(range);
+    return bitmap_locate_rip_va(view,
+                                bytes.data(),
+                                bytes.size(),
+                                hit_addr,
+                                runtime_base,
+                                out_va);
 }
 
 #endif /* __HEX_BITMAP_H__ */

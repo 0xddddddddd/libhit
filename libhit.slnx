@@ -15,6 +15,8 @@
     <Project Path="vsprojects/small_bitmap_sync/small_bitmap_sync.vcxproj" Id="a7d2e418-3c5f-4b9a-8e61-2f4c9d7a3b52" />
     <Project Path="vsprojects/small_bitmap_async_build/small_bitmap_async_build.vcxproj" Id="b3e8f192-7c4d-4a5e-9d12-6f3c8a4b2e71" />
     <Project Path="vsprojects/small_bitmap_file_find/small_bitmap_file_find.vcxproj" Id="c8f4a219-6e3b-4d72-9a51-8b2e4c6f1d93" />
+    <Project Path="vsprojects/small_bitmap_rip_test/small_bitmap_rip_test.vcxproj" Id="e63d771a-b42d-41c0-916e-d4762c5516dc" />
+    <Project Path="vsprojects/small_bitmap_file_rip_test/small_bitmap_file_rip_test.vcxproj" Id="385d0ab0-1c0e-4e12-ac99-3e63a1e399fb" />
     <Project Path="vsprojects/small_process/small_process.vcxproj" Id="7c423ec2-b687-43e9-a046-cf486f0b4d35" />
   </Folder>
   <Folder Name="/third-party/">

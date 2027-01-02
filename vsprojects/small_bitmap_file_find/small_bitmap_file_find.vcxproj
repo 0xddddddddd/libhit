@@ -26,6 +26,7 @@
     <ClInclude Include="..\..\include\hex_bitmap_mmap.hpp" />
     <ClInclude Include="..\..\include\hex_bitmap_utils.hpp" />
     <ClInclude Include="..\..\include\hex_match.hpp" />
+    <ClInclude Include="..\..\include\hex_pe.hpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>18.0</VCProjectVersion>

@@ -1005,23 +1005,23 @@ namespace details
         }
     }
 
+    template <typename T>
+    inline constexpr bool is_addr_v = std::is_pointer_v<T> || std::is_integral_v<T>;
+
     template <typename T, typename U>
     static T address_cast(U value) noexcept
     {
-        static_assert(std::is_pointer_v<T> || std::is_integral_v<T>,
-                      "address type must be a pointer or an integer");
-        static_assert(std::is_integral_v<U>,
-                      "value type must be an integer");
+        static_assert(is_addr_v<T>, "address type must be a pointer or an integer");
+        static_assert(is_addr_v<U>, "value type must be a pointer or an integer");
 
-        if constexpr (std::is_pointer_v<T>) {
+        if constexpr (std::is_pointer_v<U>) {
+            return address_cast<T>(reinterpret_cast<std::uintptr_t>(value));
+        } else if constexpr (std::is_pointer_v<T>) {
             return reinterpret_cast<T>(static_cast<std::uintptr_t>(value));
         } else {
             return static_cast<T>(value);
         }
     }
-
-    template <typename T>
-    inline constexpr bool is_addr_v = std::is_pointer_v<T> || std::is_integral_v<T>;
 
     template <typename T>
     static std::uint8_t* to_byte_ptr(T v) noexcept

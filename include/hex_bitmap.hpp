@@ -19,33 +19,72 @@
  * Empty, invalid, or size-mismatched indexes (or patterns with < 2 exact-byte
  * anchors) fall back directly to hex_match.hpp.
  *
- * File / memory layout (tile-major):
+ * File / memory layout (tile-major, default HEXBITMAP_SECTION_ALIGN = 4096):
  *
- * +------------------+----------------------+-----------------------------------+
- * |   file_header    |    counts[65536]     |    words[total_words * 65536]     |
- * |     (128 B)      |  (uint32_t, 256 KiB) |   (uint64_t, 1 bit = 1 page)      |
- * +------------------+----------------------+-----------------------------------+
- * 0x00000            0x00080                0x40080                            EOF
+ * +------------------+-----------+--------------------+--------------------+--------------------+
+ * |   file_header    | counts[]  |    words payload   | summary (optional) | block_header[]     |
+ * |     (128 B)      | (256 KiB) | total_words*512KiB |  (blk64, optional) |  (64 B/entry, opt) |
+ * +------------------+-----------+--------------------+--------------------+--------------------+
+ * 0x00000            0x01000     0x41000              payload_end          bh_offset         EOF
+ *        ^-- pad to 4 KiB        ^-- pad to 4 KiB     ^-- meta_end         ^-- 4 KiB aligned
+ *                                                                              on file builds
  *
- *   file_header : magic="hitbitmap", version=1, page_shift=10..16, data_size,
- *                 num_pages, num_chunks, flags, directory_offset=128,
- *                 payload_offset=0x40080, payload_bytes=total_words*65536*8
- *   counts[key] : total matched pages for 2-gram `key` (0x0000..0xFFFF)
- *   1 word      : 64 consecutive pages (64 bits); 65536 keys/word = 512 KiB/word
- *   total_words : ceil(num_pages / 64)
+ *   Override -DHEXBITMAP_SECTION_ALIGN=1 for legacy compact offsets (0x00080 / 0x40080).
  *
- * Tile-major layout (flag_tile_major):
- *   tb = w & ~63, tw = min(64, total_words - tb)   (tile_words = 64, <= 32 MiB)
- *   index: words[tb * 65536 + key * tw + (w - tb)]
+ *   Section 1 - file_header (128 B, offset 0x00000):
+ *     0x00  magic[16]             : "hitbitmap", zero-padded
+ *     0x10  version (u32)         : HEXBITMAP_FORMAT_VERSION (default 0x01000000)
+ *     0x14  page_shift (u32)      : log2(page_size), valid range 10..16 (1 KiB..64 KiB)
+ *     0x18  data_size (u64)       : source byte length (>= 2)
+ *     0x20  num_pages (u64)       : ceil(data_size / page_size)
+ *     0x28  num_chunks (u32)      : ceil(num_pages / 65536)
+ *     0x2C  flags (u32)           : 1=dense, 4=tile_major, 8=cardinality,
+ *                                   32=summary_blk64, 64=block_headers
+ *     0x30  directory_offset (u64): HEXBITMAP_DIRECTORY_OFFSET (default 0x01000)
+ *     0x38  payload_offset (u64)  : HEXBITMAP_HEADER_AND_COUNTS (default 0x41000)
+ *     0x40  payload_bytes (u64)   : total_words * 65536 * 8
+ *     0x48  block_headers_offset  : file offset of block_header[] (0 if absent)
+ *     0x50  block_headers_count   : entry count of block_header[] (0 if absent)
+ *     0x58  reserved[5] (40 B)    : zero-filled
  *
- * +----------------------------------------------------------+---------------+-----+
- * |                tile[0] (tb=0, tw words)                  |    tile[1]    | ... |
- * | +-------------------------+-------------------------+--+ | (tb=64, ...)  |     |
- * | |   key=0x0000 (tw * 8B)  |   key=0x0001 (tw * 8B)  |..| |               |     |
- * | |  [w0][w1]...[w(tw-1)]   |  [w0][w1]...[w(tw-1)]   |  | |  0x0000..FFFF |     |
- * | +-------------------------+-------------------------+--+ |               |     |
- * +----------------------------------------------------------+---------------+-----+
- * 0                                                 tw*512KiB             last tile
+ *   Section 2 - counts[65536] (256 KiB, offset directory_offset):
+ *     uint32_t counts[key] : total matched pages for 2-gram `key` (0x0000..0xFFFF)
+ *
+ *   Section 3 - words payload (payload_bytes, offset payload_offset, tile-major):
+ *     1 word      : 64 consecutive pages (uint64_t, 1 bit = 1 page)
+ *     total_words : ceil(num_pages / 64); 65536 keys/word = 512 KiB/word
+ *     tb = w & ~63, tw = min(64, total_words - tb)   (tile_words = 64, <= 32 MiB)
+ *     index: words[tb * 65536 + key * tw + (w - tb)]
+ *
+ *     +----------------------------------------------------------+---------------+-----+
+ *     |                tile[0] (tb=0, tw words)                  |    tile[1]    | ... |
+ *     | +-------------------------+-------------------------+--+ | (tb=64, ...)  |     |
+ *     | |   key=0x0000 (tw * 8B)  |   key=0x0001 (tw * 8B)  |..| |               |     |
+ *     | |  [w0][w1]...[w(tw-1)]   |  [w0][w1]...[w(tw-1)]   |  | |  0x0000..FFFF |     |
+ *     | +-------------------------+-------------------------+--+ |               |     |
+ *     +----------------------------------------------------------+---------------+-----+
+ *     0                                                 tw*512KiB             last tile
+ *
+ *   Section 4 - summary[65536][summary_words] (optional, flag_summary_blk64):
+ *     offset        : payload_offset + payload_bytes (payload_end)
+ *     1 summary bit : 8 bitmap words = 64 B = 1 cache line = 512 pages
+ *     num_blocks    : ceil(total_words / 8)
+ *     summary_words : ceil(num_blocks / 64)
+ *     summary_bytes : summary_words * 65536 * 8 (bucket-major)
+ *
+ *   Section 5 - block_header[] (optional, flag_block_headers, little-endian):
+ *     offset : block_headers_offset (>= payload_end + summary_bytes; file builders
+ *              align up to HEXBITMAP_SECTION_ALIGN, in-memory build_buffer appends
+ *              directly at meta_end; omitted with offset/count = 0 for non-PE inputs)
+ *     entries: flat array sorted by data_offset, split at both tile and PE section
+ *              boundaries so each entry covers at most one section (O(log N) lookup).
+ *     64 B entry layout:
+ *       0x00  hash (u64)        : 64-bit hash of covered source bytes (0 when unused)
+ *       0x08  data_offset (u64) : starting FOA
+ *       0x10  rva_offset (u64)  : starting RVA relative to module base
+ *       0x18  data_size (u32)   : mapped raw byte length
+ *       0x1C  page_count (u32)  : indexed pages spanned by this block
+ *       0x20  reserved[4] (32 B): zero-filled
  */
 
 #include <algorithm>
@@ -181,8 +220,8 @@ namespace details
         std::uint64_t num_pages;           // Total indexed pages: ceil(data_size / page_size).
         std::uint32_t num_chunks;          // Total logical chunks: ceil(num_pages / chunk_pages).
         std::uint32_t flags;               // Bitmask of flag_dense_bitmap, flag_cardinality, and layout flag.
-        std::uint64_t directory_offset;    // Byte offset of counts[65536] from file start (always 128).
-        std::uint64_t payload_offset;      // Byte offset of bitmap words[] from file start (always 128 + 256 KiB).
+        std::uint64_t directory_offset;    // Byte offset of counts[65536] from file start (HEXBITMAP_DIRECTORY_OFFSET, default 0x01000).
+        std::uint64_t payload_offset;      // Byte offset of bitmap words[] from file start (HEXBITMAP_HEADER_AND_COUNTS, default 0x41000).
         std::uint64_t payload_bytes;       // Byte size of bitmap payload (total_words * buckets * 8).
         std::uint64_t block_headers_offset; // Byte offset of block_header[] from file start (0 if absent).
         std::uint64_t block_headers_count;  // Number of block_header entries (0 if absent).

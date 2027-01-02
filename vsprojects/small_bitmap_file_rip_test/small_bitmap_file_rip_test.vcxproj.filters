@@ -11,7 +11,7 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\..\src\small_bitmap_thread\main.cc">
+    <ClCompile Include="..\..\src\small_bitmap_file_rip_test\main.cc">
       <Filter>src</Filter>
     </ClCompile>
   </ItemGroup>
@@ -19,13 +19,7 @@
     <ClInclude Include="..\..\include\hex_bitmap.hpp">
       <Filter>include</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\include\hex_bitmap_builder.hpp">
-      <Filter>include</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\include\hex_bitmap_file.hpp">
-      <Filter>include</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\include\hex_bitmap_builder_async.hpp">
+    <ClInclude Include="..\..\include\hex_bitmap_mmap.hpp">
       <Filter>include</Filter>
     </ClInclude>
     <ClInclude Include="..\..\include\hex_bitmap_utils.hpp">
@@ -34,10 +28,7 @@
     <ClInclude Include="..\..\include\hex_match.hpp">
       <Filter>include</Filter>
     </ClInclude>
-    <ClInclude Include="..\..\include\hex_bitmap_mmap.hpp">
-      <Filter>include</Filter>
-    </ClInclude>
-    <ClInclude Include="..\..\include\hex_bitmap_buffer.hpp">
+    <ClInclude Include="..\..\include\hex_pe.hpp">
       <Filter>include</Filter>
     </ClInclude>
   </ItemGroup>

@@ -481,11 +481,14 @@ private:
             }
         }
 
-        // `worker_files`, `worker_in_files`, and `worker_counts` live in this coroutine frame
-        // until `make_parallel_group` finishes, so each child coroutine safely uses its own
-        // handles and histogram slot with zero locking. `empty_in_file` is an unopened
-        // placeholder bound only in memory mode (never accessed when `src_data != nullptr`).
+        // `worker_files`, `worker_in_files`, `worker_counts`, and `tile_summaries` live in
+        // this coroutine frame until `make_parallel_group` finishes, so each child coroutine
+        // safely uses its own handles, histogram slot, and disjoint per-tile summary slice
+        // with zero locking. `empty_in_file` is an unopened placeholder bound only in memory mode.
         std::vector<std::vector<std::uint32_t>> worker_counts(inflight_tasks);
+        std::vector<std::uint8_t> tile_summaries(
+            bitmap_plan.summary_words ? (total_tasks * details::buckets) : 0);
+        std::uint8_t* tile_summaries_ptr = tile_summaries.empty() ? nullptr : tile_summaries.data();
         asio::random_access_file empty_in_file(io_context);
 
         // Require `blocking.never` so `make_parallel_group` queues every child
@@ -494,7 +497,7 @@ private:
         auto async_exec = asio::require(io_context.get_executor(), asio::execution::blocking.never);
 
         using deferred_op = decltype(asio::co_spawn(async_exec,
-                                                    build_task_range(0, 0, src_data, src_size, simd, empty_in_file, worker_files[0], worker_counts[0]),
+                                                    build_task_range(0, 0, src_data, src_size, simd, empty_in_file, worker_files[0], worker_counts[0], tile_summaries_ptr),
                                                     asio::deferred));
 
         std::vector<deferred_op> ops;
@@ -509,7 +512,7 @@ private:
             asio::random_access_file& in_fp = stream_from_file ? worker_in_files[i] : empty_in_file;
 
             ops.push_back(asio::co_spawn(async_exec,
-                                         build_task_range(task_begin, task_end, src_data, src_size, simd, in_fp, worker_files[i], worker_counts[i]),
+                                         build_task_range(task_begin, task_end, src_data, src_size, simd, in_fp, worker_files[i], worker_counts[i], tile_summaries_ptr),
                                          asio::deferred));
         }
 
@@ -537,6 +540,13 @@ private:
         if (has_failed.load(std::memory_order_acquire))
             co_return true;
 
+        // Pack and write the optional level-2 64B-block summary bitmap after payload.
+        if (bitmap_plan.summary_words > 0)
+            co_await build_task_summary(worker_files[0], tile_summaries, total_tasks);
+
+        if (has_failed.load(std::memory_order_acquire))
+            co_return true;
+
         // Reduce per-worker 2-gram histograms into the single 256 KiB directory table
         // and reuse `worker_files[0]` to write it back before closing all handles together.
         std::vector<std::uint32_t> total_counts(details::buckets, 0);
@@ -554,6 +564,37 @@ private:
         }
 
         co_return failed();
+    }
+
+    // Packs per-tile 64B-block summary bytes into the bucket-major summary table and
+    // writes it directly after the bitmap payload (both offset and size are 512 KiB-aligned).
+    asio::awaitable<void> build_task_summary(asio::random_access_file& fp,
+                                             const std::vector<std::uint8_t>& tile_summaries,
+                                             std::size_t total_tasks)
+    {
+        std::size_t summary_bytes = static_cast<std::size_t>(bitmap_plan.summary_bytes);
+        aligned_buffer summary_buffer(summary_bytes);
+        details::pack_tile_summaries(
+            tile_summaries.data(),
+            total_tasks,
+            bitmap_plan.summary_words,
+            reinterpret_cast<std::uint64_t*>(summary_buffer.write_data()));
+        summary_buffer.commit(summary_bytes);
+
+        std::uint64_t summary_offset = bitmap_plan.hdr.payload_offset + bitmap_plan.payload_bytes;
+        try
+        {
+            std::size_t written = co_await asio::async_write_at(
+                fp,
+                summary_offset,
+                asio::buffer(summary_buffer.data(), summary_buffer.size()),
+                asio::use_awaitable);
+            report_progress(written);
+        }
+        catch (const std::exception&)
+        {
+            has_failed.store(true, std::memory_order_release);
+        }
     }
 
     // Writes the final 256 KiB counts[65536] table to HEXBITMAP_DIRECTORY_OFFSET (0x1000).
@@ -583,7 +624,8 @@ private:
                                            simd_mode target_simd,
                                            asio::random_access_file& in_fp,
                                            asio::random_access_file& fp,
-                                           std::vector<std::uint32_t>& local_counts)
+                                           std::vector<std::uint32_t>& local_counts,
+                                           std::uint8_t* tile_summaries_ptr)
     {
         // Recover the layout enum directly from the header flags populated by make_plan().
         bitmap_layout layout = static_cast<bitmap_layout>(bitmap_plan.hdr.flags);
@@ -611,6 +653,7 @@ private:
 
             std::size_t word_begin = i * details::tile_words;
             std::size_t word_count = std::min(details::tile_words, bitmap_plan.total_words - word_begin);
+            scratch_buffer.tile_summary = tile_summaries_ptr ? (tile_summaries_ptr + i * details::buckets) : nullptr;
             block_buffer.clear();
             {
                 std::size_t written_bytes = 0;

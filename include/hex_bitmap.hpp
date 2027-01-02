@@ -65,6 +65,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -72,6 +73,7 @@
 #include <vector>
 
 #include "hex_match.hpp"
+#include "hex_pe.hpp"
 
 // Packs (major, minor, patch) into a 32-bit integer: 8-bit major | 8-bit minor | 16-bit patch.
 // Example: HEXBITMAP_MAKE_VERSION(1, 1, 1) == 0x01010001u (readable directly in hex).
@@ -139,12 +141,13 @@ namespace details
     inline constexpr std::uint32_t flag_word_major = 2u;    // Payload ordered as words[total_words][65536].
     inline constexpr std::uint32_t flag_tile_major = 4u;    // Payload ordered as tiles of tile[65536][tw].
     inline constexpr std::uint32_t flag_cardinality = 8u;   // Per-bucket uint32_t hit counts precede payload.
-    inline constexpr std::uint32_t flag_block_header = 16u; // Each word block starts with a 64-byte word_block_header (word-major only).
+    inline constexpr std::uint32_t flag_block_header = 16u;  // Each word block starts with a 64-byte word_block_header (word-major only).
+    inline constexpr std::uint32_t flag_summary_blk64 = 32u; // Optional 64B-block summary bitmap [65536][summary_words] follows payload (tile-major only).
 }
 
 enum class bitmap_layout : std::uint32_t
 {
-    by_tile = details::flag_dense_bitmap | details::flag_cardinality | details::flag_tile_major,
+    by_tile = details::flag_dense_bitmap | details::flag_cardinality | details::flag_tile_major | details::flag_summary_blk64,
     by_word = details::flag_dense_bitmap | details::flag_cardinality | details::flag_word_major | details::flag_block_header,
 };
 
@@ -153,15 +156,17 @@ struct word_layout {};
 
 struct bitmap_gram_view
 {
-    const std::uint8_t*  raw_base;    // Start of the raw index buffer (non-owning, read-only).
-    std::size_t          raw_size;    // Total byte length of the raw index buffer.
-    std::uint32_t        page_shift;  // Log2 of the indexed page size (10..16 for 1 KiB..64 KiB).
-    std::uint32_t        flags;       // Header flag bits (dense bitmap, cardinality, layout mode).
-    std::uint64_t        data_size;   // Byte size of the original indexed source buffer.
-    std::uint64_t        num_pages;   // Total number of indexed pages: ceil(data_size / page_size).
-    const std::uint32_t* counts;      // Pointer to counts[65536] (total matched pages per 2-gram).
-    const std::uint64_t* words;       // Pointer to payload bitmap words (1 bit = 1 page, 64 pages/word).
-    std::size_t          total_words; // Total 64-page bitmap words: ceil(num_pages / 64).
+    const std::uint8_t* raw_base;      // Start of the raw index buffer (non-owning, read-only).
+    std::size_t          raw_size;      // Total byte length of the raw index buffer.
+    std::uint32_t        page_shift;    // Log2 of the indexed page size (10..16 for 1 KiB..64 KiB).
+    std::uint32_t        flags;         // Header flag bits (dense bitmap, cardinality, layout mode).
+    std::uint64_t        data_size;     // Byte size of the original indexed source buffer.
+    std::uint64_t        num_pages;     // Total number of indexed pages: ceil(data_size / page_size).
+    std::uint32_t* counts;        // Pointer to counts[65536] (total matched pages per 2-gram).
+    std::uint64_t* words;         // Pointer to payload bitmap words (1 bit = 1 page, 64 pages/word).
+    std::size_t          total_words;   // Total 64-page bitmap words: ceil(num_pages / 64).
+    std::uint64_t* summary;       // Optional 64B-block summary bitmap [65536][summary_words] (nullptr if absent).
+    std::size_t          summary_words; // Number of uint64_t summary words per 2-gram bucket (0 if absent).
 };
 
 struct bitmap_gram
@@ -189,6 +194,11 @@ namespace details
     inline constexpr std::size_t chunk_pages = 65536;
     // Maximum number of 64-page bitmap words grouped per tile in tile-major layout (4096 pages/tile).
     inline constexpr std::size_t tile_words = 64;
+    // Number of indexed pages packed per uint64_t bitmap word (1 bit = 1 page).
+    inline constexpr std::size_t pages_per_word = std::numeric_limits<std::uint64_t>::digits;
+    // Supported page_shift bounds: [10, 16] corresponding to [1 KiB, 64 KiB] pages.
+    inline constexpr std::uint32_t min_page_shift = 10;
+    inline constexpr std::uint32_t max_page_shift = 16;
     // Upper bound on pattern length. Since the minimum supported page_size is 1024 B
     // (page_shift >= 10), capping patterns at 512 B guarantees that every pair of
     // 2-grams satisfies |off_i - off_anchor| <= 510 < 1024 <= page_size.
@@ -229,12 +239,174 @@ namespace details
 
     static_assert(sizeof(word_block_header) == 64, "word_block_header must be 64 bytes");
 
+    struct word_block_location
+    {
+        std::size_t              word_index = 0;       // Zero-based 64-page word block index (0 .. total_words - 1).
+        std::size_t              page_in_word = 0;       // Page index within this word block (0 .. 63).
+        std::size_t              block_offset = 0;       // Byte offset from the start of this word block.
+        std::uint64_t            file_offset = 0;       // Original file offset (FOA): header->data_offset + block_offset.
+        word_block_header* header = nullptr; // Pointer to this block's 64-byte word_block_header in the view.
+    };
+
     // Word-block stride constants (word-major layout with per-block 64-byte metadata header).
     inline constexpr std::size_t word_payload_bytes = buckets * sizeof(std::uint64_t);
-    inline constexpr std::size_t word_header_bytes  = sizeof(word_block_header);
-    inline constexpr std::size_t word_stride_bytes  = word_header_bytes + word_payload_bytes;
-    inline constexpr std::size_t word_hdr_u64       = word_header_bytes / sizeof(std::uint64_t);
-    inline constexpr std::size_t word_stride_u64    = word_stride_bytes / sizeof(std::uint64_t);
+    inline constexpr std::size_t word_header_bytes = sizeof(word_block_header);
+    inline constexpr std::size_t word_stride_bytes = word_header_bytes + word_payload_bytes;
+    inline constexpr std::size_t word_hdr_u64 = word_header_bytes / sizeof(std::uint64_t);
+    inline constexpr std::size_t word_stride_u64 = word_stride_bytes / sizeof(std::uint64_t);
+
+    inline word_block_header* bitmap_word_header(const bitmap_gram_view& view,
+                                                 std::size_t word_index) noexcept
+    {
+        constexpr std::uint32_t required = details::flag_word_major | details::flag_block_header;
+        if (!view.raw_base || !view.words || (view.flags & required) != required || word_index >= view.total_words)
+            return nullptr;
+
+        return reinterpret_cast<word_block_header*>(view.words + word_index * details::word_stride_u64);
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t linear_offset,
+                                         word_block_location& out,
+                                         word_layout) noexcept
+    {
+        if (view.page_shift < details::min_page_shift ||
+            view.page_shift > details::max_page_shift ||
+            linear_offset >= view.data_size)
+            return false;
+
+        std::uint64_t page_index = linear_offset >> view.page_shift;
+        std::uint64_t word_idx = page_index / details::pages_per_word;
+
+        if (word_idx >= view.total_words)
+            return false;
+
+        std::size_t w = static_cast<std::size_t>(word_idx);
+        word_block_header* bh = bitmap_word_header(view, w);
+        if (!bh)
+            return false;
+
+        std::uint64_t block_bytes = static_cast<std::uint64_t>(HEXBITMAP_WORD_BYTES(view.page_shift));
+        std::uint64_t in_block_u64 = linear_offset & (block_bytes - 1ULL);
+
+        if (in_block_u64 >= bh->data_size)
+            return false;
+
+        out.word_index = w;
+        out.page_in_word = static_cast<std::size_t>(page_index % details::pages_per_word);
+        out.block_offset = static_cast<std::size_t>(in_block_u64);
+        out.file_offset = bh->data_offset + in_block_u64;
+        out.header = bh;
+
+        return true;
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t linear_offset,
+                                         word_block_location& out,
+                                         tile_layout) noexcept
+    {
+        if (!view.raw_base || !view.words ||
+            (view.flags & flag_tile_major) == 0u ||
+            view.page_shift < details::min_page_shift ||
+            view.page_shift > details::max_page_shift ||
+            linear_offset >= view.data_size)
+            return false;
+
+        std::uint64_t page_index = linear_offset >> view.page_shift;
+        std::uint64_t word_idx = page_index / details::pages_per_word;
+
+        if (word_idx >= view.total_words)
+            return false;
+
+        std::uint64_t block_bytes = static_cast<std::uint64_t>(HEXBITMAP_WORD_BYTES(view.page_shift));
+        std::uint64_t in_block_u64 = linear_offset & (block_bytes - 1ULL);
+
+        out.word_index = static_cast<std::size_t>(word_idx);
+        out.page_in_word = static_cast<std::size_t>(page_index % details::pages_per_word);
+        out.block_offset = static_cast<std::size_t>(in_block_u64);
+        out.file_offset = linear_offset;
+        out.header = nullptr;
+
+        return true;
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t offset,
+                                         word_block_location& out) noexcept
+    {
+        if (view.flags & flag_word_major)
+            return bitmap_locate_word_block(view, offset, out, word_layout{});
+        if (view.flags & flag_tile_major)
+            return bitmap_locate_word_block(view, offset, out, tile_layout{});
+        return false;
+    }
+
+    // Converts a hit offset inside a raw on-disk PE32/PE32+ buffer into an RVA
+    // relative to the module's image base. Resolves the file offset (FOA) via
+    // bitmap_locate_word_block (supporting both by_word and by_tile layouts)
+    // and maps it through the PE section table using pe_foa_to_rva.
+    // Returns true and writes `out_rva` on success; leaves `out_rva` unchanged
+    // if the buffer/headers are invalid or the offset lies in an unmapped region.
+    inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                      std::uint8_t* base,
+                                      std::size_t size,
+                                      std::uint64_t offset,
+                                      std::uint32_t& rva) noexcept
+    {
+        if (!base || offset >= size)
+            return false;
+
+        word_block_location loc{};
+        if (!bitmap_locate_word_block(view, offset, loc))
+            return false;
+
+        return pe_foa_to_rva(base, size, loc.file_offset, rva);
+    }
+
+    // Converts a hit offset inside a raw on-disk PE32/PE32+ buffer into a
+    // runtime virtual address (`runtime_base + rva`).
+    // Returns true and writes `va` on success; leaves `va` unchanged if the
+    // RVA lookup fails or the 64-bit addition would overflow.
+    inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                     std::uint8_t* base,
+                                     std::size_t size,
+                                     std::uint64_t linear_offset,
+                                     std::uint64_t runtime_base,
+                                     std::uint64_t& va) noexcept
+    {
+        std::uint32_t rva = 0;
+        if (!bitmap_locate_rip_rva(view, base, size, linear_offset, rva))
+            return false;
+
+        if (rva > std::numeric_limits<std::uint64_t>::max() - runtime_base)
+            return false;
+
+        va = runtime_base + rva;
+        return true;
+    }
+
+    // Number of 64-page bitmap words summarized by each bit of the level-2 summary bitmap
+    // (8 words = 64 bytes = 1 cache line = 512 pages per summary bit).
+    inline constexpr std::size_t summary_block_words = 8;
+
+    inline constexpr std::size_t layout_summary_words(std::uint64_t total_words, std::uint32_t flags) noexcept
+    {
+        if (!(flags & flag_summary_blk64) || total_words == 0)
+            return 0;
+        std::uint64_t num_blocks = (total_words + summary_block_words - 1) / summary_block_words;
+        return static_cast<std::size_t>((num_blocks + 63) / 64);
+    }
+
+    inline constexpr std::uint64_t layout_summary_bytes(std::uint64_t total_words, std::uint32_t flags) noexcept
+    {
+        return static_cast<std::uint64_t>(layout_summary_words(total_words, flags)) * buckets * sizeof(std::uint64_t);
+    }
+
+    inline constexpr std::uint64_t layout_summary_bytes(std::uint64_t total_words, bitmap_layout layout) noexcept
+    {
+        return layout_summary_bytes(total_words, static_cast<std::uint32_t>(layout));
+    }
 
     inline constexpr std::size_t layout_word_bytes(std::uint32_t flags) noexcept
     {
@@ -269,6 +441,9 @@ namespace details
         // Per-word block headers are only defined for word-major layout.
         if ((flags & flag_block_header) && !(flags & flag_word_major))
             return false;
+        // 64B-block summary bitmaps are only defined for tile-major layout.
+        if ((flags & flag_summary_blk64) && !(flags & flag_tile_major))
+            return false;
         return true;
     }
 
@@ -290,7 +465,7 @@ namespace details
 
     // Validates a raw index buffer (e.g. from mmap or heap memory) and populates
     // a non-owning read-only view pointing into the directory and bitmap payload.
-    inline bool bind_index_view(const std::uint8_t* base, std::size_t total_size,
+    inline bool bind_index_view(std::uint8_t* base, std::size_t total_size,
                                 bitmap_gram_view& out) noexcept
     {
         if (!base || total_size < HEXBITMAP_HEADER_AND_COUNTS)
@@ -315,11 +490,18 @@ namespace details
             return false;
 
         std::uint64_t expected_payload = total_words * word_bytes;
+        std::size_t summary_words = layout_summary_words(total_words, hdr.flags);
+        std::uint64_t summary_bytes = layout_summary_bytes(total_words, hdr.flags);
         // Reject truncated buffers or headers whose declared payload size disagrees
-        // with num_pages.
+        // with num_pages (including the optional level-2 summary section after payload).
         if (hdr.payload_bytes != expected_payload ||
-            hdr.payload_offset + expected_payload > total_size)
+            expected_payload + summary_bytes > offset_mask ||
+            hdr.payload_offset + expected_payload + summary_bytes > total_size)
             return false;
+
+        std::uint64_t* summary_ptr = summary_words
+            ? reinterpret_cast<std::uint64_t*>(base + hdr.payload_offset + expected_payload)
+            : nullptr;
 
         out = {
             base,
@@ -328,9 +510,11 @@ namespace details
             hdr.flags,
             hdr.data_size,
             hdr.num_pages,
-            reinterpret_cast<const std::uint32_t*>(base + hdr.directory_offset),
-            reinterpret_cast<const std::uint64_t*>(base + hdr.payload_offset),
+            reinterpret_cast<std::uint32_t*>(base + hdr.directory_offset),
+            reinterpret_cast<std::uint64_t*>(base + hdr.payload_offset),
             static_cast<std::size_t>(total_words),
+            summary_ptr,
+            summary_words,
         };
         return true;
     }
@@ -427,6 +611,156 @@ namespace details
         return true;
     }
 
+    // Per-ISA 64-bit-lane shift combiners for adjacent-page bit dilation; all other
+    // SIMD primitives (load/store/band/bor/is_zero) are reused directly from
+    // hex_match.hpp's details::simd_traits<T>.
+    template <typename T>
+    struct tile_shift_traits
+    {
+        static constexpr bool supported = false;
+    };
+
+#if HEXMATCH_HAS_SSE2
+    struct tile_shift_sse
+    {
+        static constexpr bool supported = true;
+
+        static HEXMATCH_FORCEINLINE __m128i combine_after(__m128i cur, __m128i nxt) noexcept
+        {
+            return _mm_or_si128(cur, _mm_or_si128(_mm_srli_epi64(cur, 1), _mm_slli_epi64(nxt, 63)));
+        }
+
+        static HEXMATCH_FORCEINLINE __m128i combine_before(__m128i cur, __m128i prv) noexcept
+        {
+            return _mm_or_si128(cur, _mm_or_si128(_mm_slli_epi64(cur, 1), _mm_srli_epi64(prv, 63)));
+        }
+    };
+
+    template <> struct tile_shift_traits<details::sse2> : tile_shift_sse {};
+    template <> struct tile_shift_traits<details::sse41> : tile_shift_sse {};
+#endif
+
+#if HEXMATCH_HAS_AVX2
+    template <>
+    struct tile_shift_traits<details::avx2>
+    {
+        static constexpr bool supported = true;
+
+        static HEXMATCH_FORCEINLINE __m256i combine_after(__m256i cur, __m256i nxt) noexcept
+        {
+            return _mm256_or_si256(cur, _mm256_or_si256(_mm256_srli_epi64(cur, 1), _mm256_slli_epi64(nxt, 63)));
+        }
+
+        static HEXMATCH_FORCEINLINE __m256i combine_before(__m256i cur, __m256i prv) noexcept
+        {
+            return _mm256_or_si256(cur, _mm256_or_si256(_mm256_slli_epi64(cur, 1), _mm256_srli_epi64(prv, 63)));
+        }
+    };
+#endif
+
+#if HEXMATCH_HAS_AVX512
+    template <>
+    struct tile_shift_traits<details::avx512>
+    {
+        static constexpr bool supported = true;
+
+        static HEXMATCH_FORCEINLINE __m512i combine_after(__m512i cur, __m512i nxt) noexcept
+        {
+            return _mm512_ternarylogic_epi64(cur, _mm512_srli_epi64(cur, 1), _mm512_slli_epi64(nxt, 63), 0xFE);
+        }
+
+        static HEXMATCH_FORCEINLINE __m512i combine_before(__m512i cur, __m512i prv) noexcept
+        {
+            return _mm512_ternarylogic_epi64(cur, _mm512_slli_epi64(cur, 1), _mm512_srli_epi64(prv, 63), 0xFE);
+        }
+    };
+#endif
+
+#if HEXMATCH_HAS_NEON
+    template <>
+    struct tile_shift_traits<details::neon>
+    {
+        static constexpr bool supported = true;
+
+        static HEXMATCH_FORCEINLINE uint8x16_t combine_after(uint8x16_t cur, uint8x16_t nxt) noexcept
+        {
+            uint64x2_t c = vreinterpretq_u64_u8(cur);
+            uint64x2_t n = vreinterpretq_u64_u8(nxt);
+            return vreinterpretq_u8_u64(vorrq_u64(c, vorrq_u64(vshrq_n_u64(c, 1), vshlq_n_u64(n, 63))));
+        }
+
+        static HEXMATCH_FORCEINLINE uint8x16_t combine_before(uint8x16_t cur, uint8x16_t prv) noexcept
+        {
+            uint64x2_t c = vreinterpretq_u64_u8(cur);
+            uint64x2_t p = vreinterpretq_u64_u8(prv);
+            return vreinterpretq_u8_u64(vorrq_u64(c, vorrq_u64(vshlq_n_u64(c, 1), vshrq_n_u64(p, 63))));
+        }
+    };
+#endif
+
+    // Uniform 64-byte (8 x uint64_t = 1 cache line = 512 pages) SIMD block mirroring
+    // hex_match.hpp's scan_traits<T>: 4x16B on SSE/NEON, 2x32B on AVX2, 1x64B on AVX-512.
+    template <typename T>
+    struct tile_block64
+    {
+        using simd = details::simd_traits<T>;
+        using shift = tile_shift_traits<T>;
+        using reg_t = typename simd::type;
+
+        static constexpr std::size_t stride_bytes = 64;
+        static constexpr std::size_t words = stride_bytes / sizeof(std::uint64_t);
+        static constexpr std::size_t words_per_reg = simd::block / sizeof(std::uint64_t);
+        static constexpr std::size_t regs = words / words_per_reg;
+
+        reg_t v[regs];
+
+        static HEXMATCH_FORCEINLINE tile_block64 load(const std::uint64_t* p) noexcept
+        {
+            tile_block64 r;
+            for (std::size_t i = 0; i < regs; ++i)
+                r.v[i] = simd::load(p + i * words_per_reg);
+            return r;
+        }
+
+        static HEXMATCH_FORCEINLINE void store(std::uint64_t* p, const tile_block64& b) noexcept
+        {
+            for (std::size_t i = 0; i < regs; ++i)
+                simd::store(p + i * words_per_reg, b.v[i]);
+        }
+
+        static HEXMATCH_FORCEINLINE tile_block64 bit_and(const tile_block64& a, const tile_block64& b) noexcept
+        {
+            tile_block64 r;
+            for (std::size_t i = 0; i < regs; ++i)
+                r.v[i] = simd::band(a.v[i], b.v[i]);
+            return r;
+        }
+
+        static HEXMATCH_FORCEINLINE bool is_zero(const tile_block64& b) noexcept
+        {
+            reg_t acc = b.v[0];
+            for (std::size_t i = 1; i < regs; ++i)
+                acc = simd::bor(acc, b.v[i]);
+            return simd::is_zero(acc);
+        }
+
+        static HEXMATCH_FORCEINLINE tile_block64 combine_after(const tile_block64& cur, const tile_block64& nxt) noexcept
+        {
+            tile_block64 r;
+            for (std::size_t i = 0; i < regs; ++i)
+                r.v[i] = shift::combine_after(cur.v[i], nxt.v[i]);
+            return r;
+        }
+
+        static HEXMATCH_FORCEINLINE tile_block64 combine_before(const tile_block64& cur, const tile_block64& prv) noexcept
+        {
+            tile_block64 r;
+            for (std::size_t i = 0; i < regs; ++i)
+                r.v[i] = shift::combine_before(cur.v[i], prv.v[i]);
+            return r;
+        }
+    };
+
     // Compile-time layout accessor mapping (key, word_index) to a 64-page bitmap word.
     template <typename L>
     struct layout_traits;
@@ -462,6 +796,22 @@ namespace details
             std::size_t tw = std::min(tile_words, bitmap.total_words - tb);
             return bitmap.words[tb * buckets + static_cast<std::size_t>(key) * tw + (w - tb)];
         }
+
+        // Reads one 64-byte block (8 consecutive words) starting at `w` (guaranteed within
+        // one tile when `w` is a multiple of 8 and `w + 8 <= total_words`).
+        template <typename T>
+        static HEXMATCH_FORCEINLINE tile_block64<T> read_vec(
+            const bitmap_gram_view& bitmap,
+            std::uint16_t key,
+            std::size_t w) noexcept
+        {
+            std::size_t tb = w & ~(tile_words - 1);
+            std::size_t tw = std::min(tile_words, bitmap.total_words - tb);
+            std::size_t row_off = (tw == tile_words)
+                ? (static_cast<std::size_t>(key) << 6)
+                : (static_cast<std::size_t>(key) * tw);
+            return tile_block64<T>::load(bitmap.words + tb * buckets + row_off + (w - tb));
+        }
     };
 
     // Builds a 64-page mask where bit p is set if `key` appears on page p OR on the
@@ -483,6 +833,46 @@ namespace details
         return cur | (cur << 1) | (prev >> 63);
     }
 
+    // Vectorized counterpart of adjacent_mask<tile_layout> over one 64-byte block (8 words).
+    template <typename T>
+    static HEXMATCH_FORCEINLINE tile_block64<T> adjacent_mask_vec(const bitmap_gram_view& bitmap,
+                                                                  std::size_t w,
+                                                                  std::uint16_t key, bool after) noexcept
+    {
+        using blk = tile_block64<T>;
+        constexpr std::size_t block_words = blk::words;
+
+        std::size_t tb = w & ~(tile_words - 1);
+        std::size_t tw = std::min(tile_words, bitmap.total_words - tb);
+        std::size_t off = w - tb;
+        std::size_t row_off = (tw == tile_words)
+            ? (static_cast<std::size_t>(key) << 6)
+            : (static_cast<std::size_t>(key) * tw);
+        const std::uint64_t* row = bitmap.words + tb * buckets + row_off;
+        blk cur = blk::load(row + off);
+
+        if (after) {
+            if (off + block_words < tw) [[likely]]
+                return blk::combine_after(cur, blk::load(row + off + 1));
+            std::uint64_t tmp[block_words];
+            for (std::size_t k = 0; k + 1 < block_words; ++k)
+                tmp[k] = row[off + 1 + k];
+            tmp[block_words - 1] = layout_traits<tile_layout>::read_word(bitmap, key, w + block_words);
+            return blk::combine_after(cur, blk::load(tmp));
+        }
+
+        if (off > 0) [[likely]]
+            return blk::combine_before(cur, blk::load(row + off - 1));
+
+        std::uint64_t tmp[block_words];
+        tmp[0] = (w > 0) ? layout_traits<tile_layout>::read_word(bitmap, key, w - 1) : 0ULL;
+
+        for (std::size_t k = 1; k < block_words; ++k)
+            tmp[k] = row[k - 1];
+
+        return blk::combine_before(cur, blk::load(tmp));
+    }
+
     // Intersects the anchor's 64-page bitmap word `m` against every nearby 2-gram
     // constraint in `others`, short-circuiting as soon as no candidate pages remain.
     template <typename L>
@@ -494,12 +884,35 @@ namespace details
         if (!m)
             return 0;
 
-        for (const byte_pair& bp : others) {
+        for (const byte_pair& bp : others)
+        {
             m &= adjacent_mask<L>(bitmap, w, bp.key, bp.off > anchor_off);
             // Stop touching further bitmap rows once this 64-page word is empty.
             if (!m)
                 return 0;
         }
+        return m;
+    }
+
+    // Vectorized counterpart of filter_pages<tile_layout> over one 64-byte block (8 words).
+    template <typename T>
+    static HEXMATCH_FORCEINLINE tile_block64<T> filter_pages_vec(const bitmap_gram_view& bitmap,
+                                                                 std::size_t w,
+                                                                 tile_block64<T> m,
+                                                                 std::size_t anchor_off,
+                                                                 const std::vector<byte_pair>& others) noexcept
+    {
+        using blk = tile_block64<T>;
+        if (blk::is_zero(m))
+            return m;
+
+        for (const byte_pair& bp : others)
+        {
+            m = blk::bit_and(m, adjacent_mask_vec<T>(bitmap, w, bp.key, bp.off > anchor_off));
+            if (blk::is_zero(m))
+                return m;
+        }
+
         return m;
     }
 
@@ -582,10 +995,155 @@ namespace details
             return span_filter<Filter, false>{ filter, index, 0 };
     }
 
+    // Scalar word-by-word scan loop (default for word_layout and scalar ISA).
+    template <typename T, typename L,
+        bool UseSimd = std::is_same_v<L, tile_layout>&& tile_shift_traits<T>::supported>
+    struct index_scan
+    {
+        template <typename Verify>
+        inline bool operator()(const bitmap_gram_view& bitmap,
+                               byte_pair anchor,
+                               const std::vector<byte_pair>& others,
+                               std::size_t page_shift, std::size_t num_pages,
+                               std::size_t range_size, std::size_t pat_len,
+                               std::size_t span_tail, std::size_t& next_start,
+                               Verify&& verify,
+                               std::size_t w = 0) const
+        {
+            for (; w < bitmap.total_words; ++w)
+            {
+                std::uint64_t m = filter_pages<L>(
+                    bitmap, w, layout_traits<L>::read_word(bitmap, anchor.key, w), anchor.off, others);
+
+                if (m && !verify_pages(m, w << 6, page_shift, num_pages,
+                                       range_size, anchor.off, pat_len,
+                                       span_tail, next_start, verify))
+                    return false;
+            }
+            return true;
+        }
+    };
+
+    // Level-2 summary adjacent-block mask (mirrors adjacent_mask one level up:
+    // each bit represents one 64B block = 8 bitmap words = 512 pages).
+    inline std::uint64_t summary_adjacent_mask(const bitmap_gram_view& bitmap,
+                                               std::size_t sw,
+                                               std::uint16_t key, bool after) noexcept
+    {
+        const std::uint64_t* row = bitmap.summary + static_cast<std::size_t>(key) * bitmap.summary_words;
+        std::uint64_t cur = row[sw];
+        if (after) {
+            std::uint64_t nxt = (sw + 1 < bitmap.summary_words) ? row[sw + 1] : 0ULL;
+            return cur | (cur >> 1) | (nxt << 63);
+        }
+
+        std::uint64_t prv = (sw > 0) ? row[sw - 1] : 0ULL;
+        return cur | (cur << 1) | (prv >> 63);
+    }
+
+    // Intersects the anchor's level-2 summary word against every non-anchor 2-gram,
+    // returning a 64-bit mask of live 64B blocks (each bit = 8 bitmap words).
+    inline std::uint64_t filter_summary(const bitmap_gram_view& bitmap,
+                                        std::size_t sw,
+                                        std::uint16_t anchor_key, std::size_t anchor_off,
+                                        const std::vector<byte_pair>& others) noexcept
+    {
+        std::uint64_t live = bitmap.summary[static_cast<std::size_t>(anchor_key) * bitmap.summary_words + sw];
+        for (const byte_pair& bp : others) {
+            if (!live)
+                return 0;
+            live &= summary_adjacent_mask(bitmap, sw, bp.key, bp.off > anchor_off);
+        }
+        return live;
+    }
+
+    // Evaluates one 64-byte tile block (8 words = 512 pages) starting at `w`,
+    // falling back to scalar words if `w` hits a partial final block (< 8 words).
+    template <typename T, typename Verify>
+    static HEXMATCH_FORCEINLINE bool scan_tile_block(const bitmap_gram_view& bitmap,
+                                                     std::size_t w,
+                                                     byte_pair anchor,
+                                                     const std::vector<byte_pair>& others,
+                                                     std::size_t page_shift, std::size_t num_pages,
+                                                     std::size_t range_size, std::size_t pat_len,
+                                                     std::size_t span_tail, std::size_t& next_start,
+                                                     Verify& verify)
+    {
+        using blk = tile_block64<T>;
+        constexpr std::size_t block_words = blk::words;
+
+        if (w + block_words > bitmap.total_words)
+            return index_scan<T, tile_layout, false>{}(
+                bitmap, anchor, others, page_shift, num_pages,
+                range_size, pat_len, span_tail, next_start, verify, w);
+
+        blk m = filter_pages_vec<T>(
+            bitmap, w, layout_traits<tile_layout>::template read_vec<T>(bitmap, anchor.key, w),
+            anchor.off, others);
+
+        if (!blk::is_zero(m)) {
+            std::uint64_t lanes[block_words];
+            blk::store(lanes, m);
+            for (std::size_t k = 0; k < block_words; ++k) {
+                if (lanes[k] && !verify_pages(lanes[k], (w + k) << 6, page_shift, num_pages,
+                                              range_size, anchor.off, pat_len,
+                                              span_tail, next_start, verify))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    // 64-byte SIMD tile-layout specialization: uses the optional level-2 summary bitmap
+    // to skip empty 64B blocks (8 words = 512 pages) when present, or scans every 64B
+    // block sequentially for legacy summary-free indexes.
+    template <typename T>
+    struct index_scan<T, tile_layout, true>
+    {
+        template <typename Verify>
+        inline bool operator()(const bitmap_gram_view& bitmap,
+                               byte_pair anchor,
+                               const std::vector<byte_pair>& others,
+                               std::size_t page_shift, std::size_t num_pages,
+                               std::size_t range_size, std::size_t pat_len,
+                               std::size_t span_tail, std::size_t& next_start,
+                               Verify&& verify) const
+        {
+            if (bitmap.summary) {
+                std::size_t num_blocks = (bitmap.total_words + summary_block_words - 1) / summary_block_words;
+                for (std::size_t sw = 0; sw < bitmap.summary_words; ++sw) {
+                    std::uint64_t live = filter_summary(bitmap, sw, anchor.key, anchor.off, others);
+                    for (; live; live &= live - 1) {
+                        std::size_t b = (sw << 6) + static_cast<std::size_t>(std::countr_zero(live));
+                        if (b >= num_blocks)
+                            break;
+                        if (!scan_tile_block<T>(bitmap, b * summary_block_words, anchor, others,
+                                                page_shift, num_pages, range_size, pat_len,
+                                                span_tail, next_start, verify))
+                            return false;
+                    }
+                }
+                return true;
+            }
+
+            constexpr std::size_t block_words = tile_block64<T>::words;
+            std::size_t w = 0;
+            for (; w + block_words <= bitmap.total_words; w += block_words) {
+                if (!scan_tile_block<T>(bitmap, w, anchor, others, page_shift, num_pages,
+                                        range_size, pat_len, span_tail, next_start, verify))
+                    return false;
+            }
+
+            return index_scan<T, tile_layout, false>{}(
+                bitmap, anchor, others, page_shift, num_pages,
+                range_size, pat_len, span_tail, next_start, verify, w);
+        }
+    };
+
     // Streaming indexed search with O(1) extra memory (no span vector):
-    //   1. Walks 64-page bitmap words and intersects the rarest anchor with every
-    //      other 2-gram (all guaranteed within +/-1 page by max_pattern_bytes).
-    //   2. Immediately verifies each surviving page via `verify_pages` using
+    //   1. Sorts non-anchor 2-grams rarest-first for early short-circuiting.
+    //   2. Delegates to index_scan<T, L> (64-byte SIMD on tile_layout, scalar otherwise).
+    //   3. Immediately verifies each surviving page via `verify_pages` using
     //      a `next_start` cursor to prevent duplicate hits across overlapping pages.
     // Uses `span_filter` to preserve global `index` counting across pages.
     // Returns false to stop (match accepted) or true to indicate search finished.
@@ -607,21 +1165,24 @@ namespace details
         std::size_t span_tail = page_size + (pattern.size() - anchor.off - 1);
 
         std::vector<byte_pair> others;
+        others.reserve(grams.size());
+
+        for (std::size_t i = 0; i < grams.size(); ++i)
         {
-            for (std::size_t i = 0; i < grams.size(); ++i)
-            {
-                if (i == anchor_idx)
-                    continue;
-                std::size_t dist = (grams[i].off > anchor.off)
-                    ? (grams[i].off - anchor.off)
-                    : (anchor.off - grams[i].off);
-                // Guaranteed true for pattern.size() <= max_pattern_bytes; kept as a guard.
-                if (dist < page_size)
-                    others.push_back(grams[i]);
-            }
+            if (i == anchor_idx)
+                continue;
+            std::size_t dist = (grams[i].off > anchor.off)
+                ? (grams[i].off - anchor.off)
+                : (anchor.off - grams[i].off);
+            // Guaranteed true for pattern.size() <= max_pattern_bytes; kept as a guard.
+            if (dist < page_size)
+                others.push_back(grams[i]);
         }
 
-        std::size_t total_words = bitmap.total_words;
+        std::sort(others.begin(), others.end(), [] (const byte_pair& a, const byte_pair& b) noexcept {
+            return a.count < b.count;
+        });
+
         std::size_t next_start = 0;
         auto&& f = make_span_filter(filter, index);
 
@@ -634,24 +1195,65 @@ namespace details
                                                        0, offset, size, type, address, f);
         };
 
-        for (std::size_t w = 0; w < total_words; ++w)
-        {
-            std::uint64_t m = filter_pages<L>(
-                bitmap, w, layout_traits<L>::read_word(bitmap, anchor.key, w), anchor.off, others);
-
-            if (m && !verify_pages(m, w << 6, page_shift, num_pages,
-                                   range_size, anchor.off, pattern.size(),
-                                   span_tail, next_start, verify))
-                return false;
-        }
-
-        return true;
+        return index_scan<T, L>{}(
+            bitmap, anchor, others, page_shift, num_pages,
+            range_size, pattern.size(), span_tail, next_start, verify);
     }
 
+    // Per-ISA indexed scanner mirroring hex_match.hpp's scanner<T>:
+    // validates range/pattern preconditions, checks CPU ISA support, and routes
+    // to either the 2-gram bitmap index or a direct full-buffer scan.
+    template <typename T, typename L>
+    struct bitmap_scanner
+    {
+        template <typename R, typename Filter>
+        static inline bool search_pattern(const bitmap_gram_view& bitmap,
+                                          std::uint8_t* start,
+                                          std::uint8_t* end,
+                                          const std::vector<std::uint16_t>& pattern,
+                                          std::size_t index,
+                                          std::size_t offset,
+                                          std::size_t size,
+                                          match_type type,
+                                          R& address,
+                                          Filter&& filter)
+        {
+            if (start >= end || !details::cpu_ok<T>())
+                return true;
+
+            std::size_t range_size = static_cast<std::size_t>(end - start);
+            if (pattern.empty() || pattern.size() > range_size || pattern.size() > max_pattern_bytes)
+                return true;
+
+            // Match hex_match.hpp's requirement of at least two exact-byte anchors.
+            if (std::ranges::count_if(pattern, details::is_anchor) < 2)
+                return true;
+
+            // Use the index only when it is bound and matches the exact scan range size;
+            // otherwise fall back seamlessly to a full native scan.
+            if (bitmap.raw_base && range_size == static_cast<std::size_t>(bitmap.data_size)) {
+                std::vector<byte_pair> grams;
+                std::size_t anchor_idx = 0;
+                // False means at least one 2-gram has count == 0 (guaranteed miss).
+                if (!collect_grams(bitmap, pattern, grams, anchor_idx))
+                    return true;
+                // Non-empty means we have at least one 2-gram anchor; if empty,
+                // no adjacent exact bytes exist, so fall through to search_pattern below.
+                if (!grams.empty())
+                    return search_index_impl<T, L>(bitmap, start, end, pattern, grams, anchor_idx,
+                                                   index, offset, size, type, address,
+                                                   std::forward<Filter>(filter));
+            }
+
+            return details::scanner<T>::search_pattern(
+                start, end, pattern, index, offset, size, type, address,
+                std::forward<Filter>(filter));
+        }
+    };
+
     // Unified entry point mirroring hex_match.hpp's dispatch_search:
-    // parses the pattern, validates preconditions, resolves the SIMD backend once,
-    // and routes to either the 2-gram bitmap index or a direct full-buffer scan.
-    // Returns false when a match stops the search; true otherwise (no match/error).
+    // takes a pre-parsed pattern vector directly (zero-copy), resolves the SIMD backend,
+    // and dispatches to bitmap_scanner<T, L>::search_pattern().
     template <typename L = tile_layout, typename K, typename R, typename Filter>
     inline bool dispatch_search(const bitmap_gram_view& bitmap,
                                 std::uint8_t* start,
@@ -666,55 +1268,19 @@ namespace details
                                 Filter&& filter
     )
     {
-        if (start >= end)
-            return true;
-
-        // Pre-validate output mode and constant width so search_pattern's boolean
-        // return unambiguously distinguishes "match accepted (false)" from "continue (true)".
-        if (type != match_address && type != match_imm &&
-            !(type == match_constant && (size == 1 || size == 2 || size == 4 || size == 8)))
-            return true;
-
-        std::vector<std::uint16_t> pattern;
+        std::vector<std::uint16_t> buffer;
         {
-            // pattern_traits::resolve returns true on parse failure / invalid input.
-            if (details::pattern_traits<std::remove_cvref_t<K>>::resolve(keyword, pattern))
+            if (details::pattern_traits<std::remove_cvref_t<K>>::resolve(keyword, buffer))
                 return true;
         }
-
-        std::size_t range_size = static_cast<std::size_t>(end - start);
-        if (pattern.empty() || pattern.size() > range_size || pattern.size() > max_pattern_bytes)
-            return true;
-        // Match hex_match.hpp's requirement of at least two exact-byte anchors.
-        if (std::ranges::count_if(pattern, details::is_anchor) < 2)
-            return true;
 
         if (mode == simd_mode::auto_select)
             mode = details::detect_best_mode();
 
         auto dispatch = [&]<typename T>(std::type_identity<T>) -> bool
         {
-            if (!details::cpu_ok<T>())
-                return true;
-
-            // Use the index only when it is bound and matches the exact scan range size;
-            // otherwise fall back seamlessly to a full native scan.
-            if (bitmap.raw_base && range_size == static_cast<std::size_t>(bitmap.data_size)) {
-                std::vector<byte_pair> grams;
-                std::size_t anchor_idx = 0;
-                // False means at least one 2-gram has count == 0 (guaranteed miss).
-                if (!collect_grams(bitmap, pattern, grams, anchor_idx))
-                    return true;
-                // Non-empty means we have at least one indexed 2-gram anchor; if empty,
-                // no adjacent exact bytes exist, so fall through to search_pattern below.
-                if (!grams.empty())
-                    return search_index_impl<T, L>(bitmap, start, end, pattern, grams, anchor_idx,
-                                                   index, offset, size, type, address,
-                                                   std::forward<Filter>(filter));
-            }
-
-            return details::scanner<T>::search_pattern(
-                start, end, pattern, index, offset, size, type, address,
+            return bitmap_scanner<T, L>::search_pattern(
+                bitmap, start, end, buffer, index, offset, size, type, address,
                 std::forward<Filter>(filter));
         };
 
@@ -884,6 +1450,102 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
     auto bytes = details::to_byte_range(range);
     return search_bitmap<L>(view, bytes.data(), bytes.data() + bytes.size(),
                             keyword, spec, index, mode);
+}
+
+// Resolves a match address `hit_addr` within a raw on-disk PE32/PE32+ buffer
+// `[file_base, file_base + file_size)` to its RVA (relative to the image base).
+// Supports both by_word and by_tile index views. Returns false (leaving
+// `out_rva` unchanged) if `file_base` is null, `hit_addr < file_base`, the
+// offset is out of range/unmapped, or the PE headers are invalid.
+template <typename T, typename U>
+    requires (details::is_addr_v<T>&& details::is_addr_v<U>)
+inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                  T file_base,
+                                  std::size_t file_size,
+                                  U hit_addr,
+                                  std::uint32_t& out_rva) noexcept
+{
+    std::uint8_t* base_ptr = details::to_byte_ptr(file_base);
+    std::uintptr_t base = details::address_cast<std::uintptr_t>(base_ptr);
+    std::uintptr_t pos = details::address_cast<std::uintptr_t>(hit_addr);
+
+    if (!base_ptr || pos < base) {
+        return false;
+    }
+
+    return details::bitmap_locate_rip_rva(view,
+                                          base_ptr,
+                                          file_size,
+                                          static_cast<std::uint64_t>(pos - base),
+                                          out_rva);
+}
+
+// Container convenience overload of bitmap_locate_rip_rva.
+// Derives `file_base` and `file_size` from the contiguous byte buffer `range`
+// and converts `hit_addr` into an RVA. Leaves `out_rva` unchanged on failure.
+template <typename V, typename U>
+    requires (details::is_container_buffer_v<V> && !std::is_array_v<std::remove_cvref_t<V>>&& details::is_addr_v<U>)
+inline bool bitmap_locate_rip_rva(const bitmap_gram_view& view,
+                                  const V& range,
+                                  U hit_addr,
+                                  std::uint32_t& out_rva) noexcept
+{
+    auto bytes = details::to_byte_range(range);
+    return bitmap_locate_rip_rva(view,
+                                 bytes.data(),
+                                 bytes.size(),
+                                 hit_addr,
+                                 out_rva);
+}
+
+// Resolves a match address `hit_addr` within a raw on-disk PE32/PE32+ buffer
+// `[file_base, file_base + file_size)` to its runtime virtual address
+// (`runtime_base + rva`). `runtime_base` is the module's loaded base address
+// in the target process (pointer or integer; full 64-bit integer values are
+// preserved on 32-bit builds). Leaves `out_va` unchanged on failure or overflow.
+template <typename T, typename U, typename B>
+    requires (details::is_addr_v<T>&& details::is_addr_v<U>&& details::is_addr_v<B>)
+inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                 T file_base,
+                                 std::size_t file_size,
+                                 U hit_addr,
+                                 B runtime_base,
+                                 std::uint64_t& out_va) noexcept
+{
+    std::uint8_t* base_ptr = details::to_byte_ptr(file_base);
+    std::uintptr_t base = details::address_cast<std::uintptr_t>(base_ptr);
+    std::uintptr_t pos = details::address_cast<std::uintptr_t>(hit_addr);
+
+    if (!base_ptr || pos < base)
+        return false;
+
+    return details::bitmap_locate_rip_va(view,
+                                         base_ptr,
+                                         file_size,
+                                         static_cast<std::uint64_t>(pos - base),
+                                         details::address_cast<std::uint64_t>(runtime_base),
+                                         out_va);
+}
+
+// Container convenience overload of bitmap_locate_rip_va.
+// Derives `file_base` and `file_size` from the contiguous byte buffer `range`
+// and returns the runtime virtual address (`runtime_base + rva`) in `out_va`.
+// Leaves `out_va` unchanged on failure or overflow.
+template <typename V, typename U, typename B>
+    requires (details::is_container_buffer_v<V> && !std::is_array_v<std::remove_cvref_t<V>>&& details::is_addr_v<U>&& details::is_addr_v<B>)
+inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
+                                 const V& range,
+                                 U hit_addr,
+                                 B runtime_base,
+                                 std::uint64_t& out_va) noexcept
+{
+    auto bytes = details::to_byte_range(range);
+    return bitmap_locate_rip_va(view,
+                                bytes.data(),
+                                bytes.size(),
+                                hit_addr,
+                                runtime_base,
+                                out_va);
 }
 
 #endif /* __HEX_BITMAP_H__ */

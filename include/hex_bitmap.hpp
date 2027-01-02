@@ -352,7 +352,7 @@ namespace details
                                       std::uint8_t* base,
                                       std::size_t size,
                                       std::uint64_t offset,
-                                      std::uint32_t& out_rva) noexcept
+                                      std::uint32_t& rva) noexcept
     {
         if (!base || offset >= size)
             return false;
@@ -361,7 +361,7 @@ namespace details
         if (!bitmap_locate_word_block(view, offset, loc))
             return false;
 
-        return pe_foa_to_rva(base, size, loc.file_offset, out_rva);
+        return pe_foa_to_rva(base, size, loc.file_offset, rva);
     }
 
     // Converts a hit offset inside a raw on-disk PE32/PE32+ buffer into a

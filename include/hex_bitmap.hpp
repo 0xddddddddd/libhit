@@ -101,8 +101,8 @@
 #include <utility>
 #include <vector>
 
-#include "hex_match.hpp"
-#include "hex_pe.hpp"
+#include <hex_match.hpp>
+#include <hex_pe.hpp>
 
 // Packs (major, minor, patch) into a 32-bit integer: 8-bit major | 8-bit minor | 16-bit patch.
 // Example: HEXBITMAP_MAKE_VERSION(1, 1, 1) == 0x01010001u (readable directly in hex).
@@ -308,8 +308,7 @@ namespace details
             }
 
             // Exact interval hit: reject results that overflow 32-bit RVA space.
-            // Parentheses prevent expansion when <windows.h> defines a `max` macro.
-            constexpr std::uint32_t max_u32 = (std::numeric_limits<std::uint32_t>::max)();
+            constexpr std::uint32_t max_u32 = std::numeric_limits<std::uint32_t>::max();
             if (entry.rva_offset > max_u32 || delta > max_u32 - entry.rva_offset)
                 return false;
 
@@ -1170,8 +1169,11 @@ namespace details
         auto verify = [&] (std::size_t beg, std::size_t end_off) -> bool {
             // Pass index = 0 so scanner::search_pattern delegates counting and stopping
             // to `f`. It returns false when a match is accepted and true otherwise.
-            // `type` and `size` are pre-validated in dispatch_search, so search_result
-            // never returns true on an accepted match.
+            // By contract (matching hex_match.hpp), callers must supply a valid
+            // `match_type` and `size` in {1, 2, 4, 8} for `match_constant`; neither
+            // `dispatch_search` nor `search_index_impl` pre-validates them, so an
+            // invalid `type`/`size` causes `search_result` to return true and keeps
+            // scanning subsequent pages.
             return details::scanner<T>::search_pattern(start + beg, start + end_off, pattern,
                                                        0, offset, size, type, address, f);
         };
@@ -1203,6 +1205,10 @@ namespace details
                 return true;
 
             std::size_t range_size = static_cast<std::size_t>(end - start);
+            // Patterns exceeding `max_pattern_bytes` (512 B) are intentionally rejected
+            // here rather than falling back to a full scan (even when the index is
+            // unbound), because 512 B is the supported upper bound guaranteeing that
+            // every 2-gram stays within +/-1 page for page_size >= 1024 B.
             if (pattern.empty() || pattern.size() > range_size || pattern.size() > max_pattern_bytes)
                 return true;
 
@@ -1549,7 +1555,7 @@ inline bool bitmap_locate_rip_va(const bitmap_gram_view& view,
         return false;
 
     std::uint64_t va_base = details::address_cast<std::uint64_t>(runtime_base);
-    if (rva > (std::numeric_limits<std::uint64_t>::max)() - va_base)
+    if (rva > std::numeric_limits<std::uint64_t>::max() - va_base)
         return false;
 
     ref_va = va_base + rva;

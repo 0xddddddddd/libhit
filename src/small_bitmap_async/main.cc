@@ -73,7 +73,7 @@ bool parse_size(std::string_view text, std::size_t& out)
     const char* end = text.data() + text.size();
     auto [ptr, ec] = std::from_chars(begin, end, value);
     if (ec != std::errc{} || ptr != end || value == 0 ||
-        value > (std::numeric_limits<std::size_t>::max)())
+        value > std::numeric_limits<std::size_t>::max())
         return false;
 
     out = static_cast<std::size_t>(value);

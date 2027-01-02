@@ -9,17 +9,18 @@
   </Folder>
   <Folder Name="/example/">
     <Project Path="vsprojects/small/small.vcxproj" Id="44ab0411-3eba-4e33-8ac9-5d7d7bb113a0" />
-    <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />
-    <Project Path="vsprojects/small_filter/small_filter.vcxproj" Id="d53c79e5-1277-4cf3-a801-2cb242a100dd" />
     <Project Path="vsprojects/small_bitmap/small_bitmap.vcxproj" Id="6f3c2a81-5b94-4e12-a84d-9c2e7b1f4d63" />
     <Project Path="vsprojects/small_bitmap_async_build/small_bitmap_async_build.vcxproj" Id="b3e8f192-7c4d-4a5e-9d12-6f3c8a4b2e71" />
     <Project Path="vsprojects/small_bitmap_file_find/small_bitmap_file_find.vcxproj" Id="c8f4a219-6e3b-4d72-9a51-8b2e4c6f1d93" />
-    <Project Path="vsprojects/small_bitmap_rip_test/small_bitmap_rip_test.vcxproj" Id="e63d771a-b42d-41c0-916e-d4762c5516dc" />
     <Project Path="vsprojects/small_bitmap_file_rip_test/small_bitmap_file_rip_test.vcxproj" Id="385d0ab0-1c0e-4e12-ac99-3e63a1e399fb" />
+    <Project Path="vsprojects/small_bitmap_rip_test/small_bitmap_rip_test.vcxproj" Id="e63d771a-b42d-41c0-916e-d4762c5516dc" />
+    <Project Path="vsprojects/small_file/small_file.vcxproj" Id="2d749764-70d6-4c7d-ba76-69c26c9bf721" />
+    <Project Path="vsprojects/small_filter/small_filter.vcxproj" Id="d53c79e5-1277-4cf3-a801-2cb242a100dd" />
     <Project Path="vsprojects/small_process/small_process.vcxproj" Id="7c423ec2-b687-43e9-a046-cf486f0b4d35" />
   </Folder>
   <Folder Name="/third-party/">
     <Project Path="third-party/benchmark/vsprojects/src/benchmark.vcxproj" Id="c7bf53f9-b848-3283-8f44-6cd53d6c703d" />
+    <Project Path="third-party/googletest/vsprojects/googletest/gtest.vcxproj" Id="58c5f030-f214-3f15-8e40-907ce378ee1b" />
   </Folder>
   <Project Path="vsprojects/benchmark.vcxproj" Id="89a3a206-7b08-4a63-862f-50c350a89836" />
   <Project Path="vsprojects/contract/contract.vcxproj" Id="9e4b7f21-8c3a-4d56-b2e0-7a1c5d8f3e42" />

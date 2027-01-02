@@ -109,6 +109,21 @@ if(LIBHIT_BUILD_TESTS)
     endfunction()
     libhit_set_directory_targets_folder("${LIBHIT_BENCHMARK_SOURCE_DIR}" "third-party")
 
+    set(LIBHIT_GOOGLETEST_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third-party/googletest"
+        CACHE PATH "Local GoogleTest source directory")
+
+    set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+    set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+    set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+
+    if(NOT EXISTS "${LIBHIT_GOOGLETEST_SOURCE_DIR}/CMakeLists.txt")
+        message(FATAL_ERROR
+            "GoogleTest is missing at '${LIBHIT_GOOGLETEST_SOURCE_DIR}'. "
+            "Initialize the third-party/googletest submodule or provide LIBHIT_GOOGLETEST_SOURCE_DIR.")
+    endif()
+    add_subdirectory("${LIBHIT_GOOGLETEST_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/third-party/googletest" EXCLUDE_FROM_ALL)
+    libhit_set_directory_targets_folder("${LIBHIT_GOOGLETEST_SOURCE_DIR}" "third-party")
+
     add_subdirectory(src/small)
     add_subdirectory(src/small_file)
     add_subdirectory(src/small_filter)
@@ -124,7 +139,6 @@ if(LIBHIT_BUILD_TESTS)
     add_subdirectory(test/random)
     add_subdirectory(test/random_bitmap)
     add_subdirectory(test/contract)
-    add_subdirectory(test/index)
     add_subdirectory(test)
 endif()
 

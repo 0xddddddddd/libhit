@@ -14,3 +14,7 @@
 	path = third-party/asio
 	url = https://github.com/chriskohlhoff/asio.git
 	version = asio-1-40-0
+[submodule "third-party/googletest"]
+	path = third-party/googletest
+	url = https://github.com/google/googletest.git
+	version = v1.18.0

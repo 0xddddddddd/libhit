@@ -1169,8 +1169,11 @@ namespace details
         auto verify = [&] (std::size_t beg, std::size_t end_off) -> bool {
             // Pass index = 0 so scanner::search_pattern delegates counting and stopping
             // to `f`. It returns false when a match is accepted and true otherwise.
-            // `type` and `size` are pre-validated in dispatch_search, so search_result
-            // never returns true on an accepted match.
+            // By contract (matching hex_match.hpp), callers must supply a valid
+            // `match_type` and `size` in {1, 2, 4, 8} for `match_constant`; neither
+            // `dispatch_search` nor `search_index_impl` pre-validates them, so an
+            // invalid `type`/`size` causes `search_result` to return true and keeps
+            // scanning subsequent pages.
             return details::scanner<T>::search_pattern(start + beg, start + end_off, pattern,
                                                        0, offset, size, type, address, f);
         };
@@ -1202,6 +1205,10 @@ namespace details
                 return true;
 
             std::size_t range_size = static_cast<std::size_t>(end - start);
+            // Patterns exceeding `max_pattern_bytes` (512 B) are intentionally rejected
+            // here rather than falling back to a full scan (even when the index is
+            // unbound), because 512 B is the supported upper bound guaranteeing that
+            // every 2-gram stays within +/-1 page for page_size >= 1024 B.
             if (pattern.empty() || pattern.size() > range_size || pattern.size() > max_pattern_bytes)
                 return true;
 

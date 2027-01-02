@@ -65,6 +65,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <string_view>
 #include <type_traits>
@@ -154,16 +155,16 @@ struct word_layout {};
 
 struct bitmap_gram_view
 {
-    const std::uint8_t*  raw_base;      // Start of the raw index buffer (non-owning, read-only).
+    const std::uint8_t* raw_base;      // Start of the raw index buffer (non-owning, read-only).
     std::size_t          raw_size;      // Total byte length of the raw index buffer.
     std::uint32_t        page_shift;    // Log2 of the indexed page size (10..16 for 1 KiB..64 KiB).
     std::uint32_t        flags;         // Header flag bits (dense bitmap, cardinality, layout mode).
     std::uint64_t        data_size;     // Byte size of the original indexed source buffer.
     std::uint64_t        num_pages;     // Total number of indexed pages: ceil(data_size / page_size).
-    const std::uint32_t* counts;        // Pointer to counts[65536] (total matched pages per 2-gram).
-    const std::uint64_t* words;         // Pointer to payload bitmap words (1 bit = 1 page, 64 pages/word).
+    std::uint32_t* counts;        // Pointer to counts[65536] (total matched pages per 2-gram).
+    std::uint64_t* words;         // Pointer to payload bitmap words (1 bit = 1 page, 64 pages/word).
     std::size_t          total_words;   // Total 64-page bitmap words: ceil(num_pages / 64).
-    const std::uint64_t* summary;       // Optional 64B-block summary bitmap [65536][summary_words] (nullptr if absent).
+    std::uint64_t* summary;       // Optional 64B-block summary bitmap [65536][summary_words] (nullptr if absent).
     std::size_t          summary_words; // Number of uint64_t summary words per 2-gram bucket (0 if absent).
 };
 
@@ -192,6 +193,11 @@ namespace details
     inline constexpr std::size_t chunk_pages = 65536;
     // Maximum number of 64-page bitmap words grouped per tile in tile-major layout (4096 pages/tile).
     inline constexpr std::size_t tile_words = 64;
+    // Number of indexed pages packed per uint64_t bitmap word (1 bit = 1 page).
+    inline constexpr std::size_t pages_per_word = std::numeric_limits<std::uint64_t>::digits;
+    // Supported page_shift bounds: [10, 16] corresponding to [1 KiB, 64 KiB] pages.
+    inline constexpr std::uint32_t min_page_shift = 10;
+    inline constexpr std::uint32_t max_page_shift = 16;
     // Upper bound on pattern length. Since the minimum supported page_size is 1024 B
     // (page_shift >= 10), capping patterns at 512 B guarantees that every pair of
     // 2-grams satisfies |off_i - off_anchor| <= 510 < 1024 <= page_size.
@@ -232,12 +238,66 @@ namespace details
 
     static_assert(sizeof(word_block_header) == 64, "word_block_header must be 64 bytes");
 
+    struct word_block_location
+    {
+        std::size_t              word_index = 0;       // Zero-based 64-page word block index (0 .. total_words - 1).
+        std::size_t              page_in_word = 0;       // Page index within this word block (0 .. 63).
+        std::size_t              block_offset = 0;       // Byte offset from the start of this word block.
+        std::uint64_t            file_offset = 0;       // Original file offset (FOA): header->data_offset + block_offset.
+        word_block_header* header = nullptr; // Pointer to this block's 64-byte word_block_header in the view.
+    };
+
     // Word-block stride constants (word-major layout with per-block 64-byte metadata header).
     inline constexpr std::size_t word_payload_bytes = buckets * sizeof(std::uint64_t);
     inline constexpr std::size_t word_header_bytes = sizeof(word_block_header);
     inline constexpr std::size_t word_stride_bytes = word_header_bytes + word_payload_bytes;
     inline constexpr std::size_t word_hdr_u64 = word_header_bytes / sizeof(std::uint64_t);
     inline constexpr std::size_t word_stride_u64 = word_stride_bytes / sizeof(std::uint64_t);
+
+    inline word_block_header* bitmap_word_header(const bitmap_gram_view& view,
+                                                 std::size_t word_index) noexcept
+    {
+        constexpr std::uint32_t required = details::flag_word_major | details::flag_block_header;
+        if (!view.raw_base || !view.words || (view.flags & required) != required || word_index >= view.total_words)
+            return nullptr;
+
+        return reinterpret_cast<word_block_header*>(view.words + word_index * details::word_stride_u64);
+    }
+
+    inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                         std::uint64_t linear_offset,
+                                         word_block_location& out) noexcept
+    {
+        if (view.page_shift < details::min_page_shift ||
+            view.page_shift > details::max_page_shift ||
+            linear_offset >= view.data_size)
+            return false;
+
+        std::uint64_t page_index = linear_offset >> view.page_shift;
+        std::uint64_t word_idx = page_index / details::pages_per_word;
+
+        if (word_idx >= view.total_words)
+            return false;
+
+        std::size_t w = static_cast<std::size_t>(word_idx);
+        word_block_header* bh = bitmap_word_header(view, w);
+        if (!bh)
+            return false;
+
+        std::uint64_t block_bytes = static_cast<std::uint64_t>(HEXBITMAP_WORD_BYTES(view.page_shift));
+        std::uint64_t in_block_u64 = linear_offset & (block_bytes - 1ULL);
+
+        if (in_block_u64 >= bh->data_size)
+            return false;
+
+        out.word_index = w;
+        out.page_in_word = static_cast<std::size_t>(page_index % details::pages_per_word);
+        out.block_offset = static_cast<std::size_t>(in_block_u64);
+        out.file_offset = bh->data_offset + in_block_u64;
+        out.header = bh;
+
+        return true;
+    }
 
     // Number of 64-page bitmap words summarized by each bit of the level-2 summary bitmap
     // (8 words = 64 bytes = 1 cache line = 512 pages per summary bit).
@@ -318,7 +378,7 @@ namespace details
 
     // Validates a raw index buffer (e.g. from mmap or heap memory) and populates
     // a non-owning read-only view pointing into the directory and bitmap payload.
-    inline bool bind_index_view(const std::uint8_t* base, std::size_t total_size,
+    inline bool bind_index_view(std::uint8_t* base, std::size_t total_size,
                                 bitmap_gram_view& out) noexcept
     {
         if (!base || total_size < HEXBITMAP_HEADER_AND_COUNTS)
@@ -352,8 +412,8 @@ namespace details
             hdr.payload_offset + expected_payload + summary_bytes > total_size)
             return false;
 
-        const std::uint64_t* summary_ptr = summary_words
-            ? reinterpret_cast<const std::uint64_t*>(base + hdr.payload_offset + expected_payload)
+        std::uint64_t* summary_ptr = summary_words
+            ? reinterpret_cast<std::uint64_t*>(base + hdr.payload_offset + expected_payload)
             : nullptr;
 
         out = {
@@ -363,8 +423,8 @@ namespace details
             hdr.flags,
             hdr.data_size,
             hdr.num_pages,
-            reinterpret_cast<const std::uint32_t*>(base + hdr.directory_offset),
-            reinterpret_cast<const std::uint64_t*>(base + hdr.payload_offset),
+            reinterpret_cast<std::uint32_t*>(base + hdr.directory_offset),
+            reinterpret_cast<std::uint64_t*>(base + hdr.payload_offset),
             static_cast<std::size_t>(total_words),
             summary_ptr,
             summary_words,
@@ -1303,6 +1363,34 @@ inline auto search_bitmap(const bitmap_gram_view& view,               // Prebuil
     auto bytes = details::to_byte_range(range);
     return search_bitmap<L>(view, bytes.data(), bytes.data() + bytes.size(),
                             keyword, spec, index, mode);
+}
+
+template <typename T, typename U>
+    requires (details::is_addr_v<T>&& details::is_addr_v<U>)
+inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                     T scan_start,
+                                     U hit_addr,
+                                     details::word_block_location& out) noexcept
+{
+    auto base = reinterpret_cast<std::uintptr_t>(details::to_byte_ptr(scan_start));
+    auto pos = reinterpret_cast<std::uintptr_t>(details::to_byte_ptr(hit_addr));
+
+    if (pos < base) {
+        return false;
+    }
+
+    return bitmap_locate_word_block(view, static_cast<std::uint64_t>(pos - base), out);
+}
+
+template <typename V, typename U>
+    requires (details::is_container_buffer_v<V> && !std::is_array_v<std::remove_cvref_t<V>>&& details::is_addr_v<U>)
+inline bool bitmap_locate_word_block(const bitmap_gram_view& view,
+                                     const V& range,
+                                     U hit_addr,
+                                     details::word_block_location& out) noexcept
+{
+    auto bytes = details::to_byte_range(range);
+    return bitmap_locate_word_block(view, bytes.data(), hit_addr, out);
 }
 
 #endif /* __HEX_BITMAP_H__ */

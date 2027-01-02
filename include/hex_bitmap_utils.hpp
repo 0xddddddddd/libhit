@@ -92,10 +92,10 @@ inline bitmap_gram bitmap_move(bitmap_gram& src) noexcept
     return dst;
 }
 
-inline bitmap_gram_view bitmap_view(const void* data, std::size_t size) noexcept
+inline bitmap_gram_view bitmap_view(void* data, std::size_t size) noexcept
 {
     bitmap_gram_view v{};
-    details::bind_index_view(static_cast<const std::uint8_t*>(data), size, v);
+    details::bind_index_view(static_cast<std::uint8_t*>(data), size, v);
     return v;
 }
 

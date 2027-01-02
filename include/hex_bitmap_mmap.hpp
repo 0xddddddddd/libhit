@@ -48,7 +48,7 @@
 
 struct bitmap_mmap
 {
-    const std::uint8_t* ptr = nullptr;           // Base address of the read-only mapped view.
+    std::uint8_t*       ptr = nullptr;           // Base address of the read-only mapped view.
     std::size_t         size = 0;                // Mapped file size in bytes.
 #ifdef _WIN32
     HANDLE              file_handle = INVALID_HANDLE_VALUE; // Win32 file handle kept open until unmap.
@@ -123,7 +123,7 @@ inline bool mmap_open(bitmap_mmap& m, const std::filesystem::path& path) noexcep
         mmap_close(m);
         return false;
     }
-    m.ptr = static_cast<const std::uint8_t*>(view);
+    m.ptr = static_cast<std::uint8_t*>(view);
     return true;
 #else
     m.fd = open(path.c_str(), O_RDONLY);
